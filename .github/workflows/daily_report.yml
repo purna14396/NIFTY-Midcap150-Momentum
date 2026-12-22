@@ -4,7 +4,7 @@ name: NIFTY Midcap 150 Daily Momentum Report
 on:
   # Temporary testing schedule: every 5 minutes
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/10 * * * *"
 
   # Allows manual execution from GitHub Actions
   workflow_dispatch:

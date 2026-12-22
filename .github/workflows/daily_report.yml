@@ -1,15 +1,25 @@
 
-name: Daily NIFTY Midcap 150 Momentum Report
+name: NIFTY Midcap 150 Daily Momentum Report
 
 on:
+  # Temporary testing schedule: every 5 minutes
   schedule:
     - cron: "*/5 * * * *"
 
+  # Allows manual execution from GitHub Actions
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: midcap-momentum-report
+  cancel-in-progress: false
+
 jobs:
-  test-scheduler:
+  generate-and-email-report:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -19,14 +29,17 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Test scheduled execution
+      - name: Install Python dependencies
         run: |
-          echo "GitHub Actions scheduler is working!"
-          echo "Current UTC time:"
-          date -u
-          echo "Current runner time:"
-          date
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run momentum strategy and send email
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          PYTHONUNBUFFERED: "1"
+        run: python -u main.py

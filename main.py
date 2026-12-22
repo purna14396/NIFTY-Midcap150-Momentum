@@ -11,35 +11,20 @@
 #
 # REPORT:
 #   1. Market Overview
-#      - NIFTY 50 and NIFTY Midcap 150
-#      - Close and daily change
-#      - 50 DMA percentage change
-#      - 200 DMA percentage change
-#      - Strong / Mixed / Weak market position
-#
 #   2. Top 10 Momentum Ranking
-#      - 3M / 6M / 12M returns
-#      - Momentum consistency
-#      - Weighted momentum score
-#      - Entire stock card colour-coded by rank
-#
 #   3. Strategy Formula
-#   4. Data sources and disclaimer
+#   4. Data Sources and Disclaimer
 #
-# EMAIL DESIGN:
-#   - Mobile-friendly responsive layout
-#   - No Focus / Watch / Lower Priority labels
-#   - No ranking colour legend
-#   - No momentum consistency explanation
+# RANKING COLOURS:
+#   Ranks 1-2  : Green
+#   Ranks 3-5  : Yellow
+#   Ranks 6-10 : Red
 #
-# DATA:
-#   Constituents : NSE Indices CSV
-#   Price data   : Yahoo Finance adjusted daily closing prices
-#
-# AUTOMATION:
-#   GitHub Actions + Gmail SMTP
+# EMAIL:
+#   Mobile-friendly responsive layout
+#   Only stock heading row is rank-coloured
+#   Returns and score row always has a white background
 # ==================================================================================================
-
 
 import os
 import sys
@@ -248,11 +233,9 @@ def extract_close(data, ticker=None):
             close_data = None
 
             if "Close" in data.columns.get_level_values(0):
-
                 close_data = data["Close"]
 
             elif "Close" in data.columns.get_level_values(-1):
-
                 close_data = data.xs(
                     "Close",
                     axis=1,
@@ -263,19 +246,15 @@ def extract_close(data, ticker=None):
                 return None
 
             if isinstance(close_data, pd.Series):
-
                 series = close_data
 
             elif ticker and ticker in close_data.columns:
-
                 series = close_data[ticker]
 
             elif len(close_data.columns) == 1:
-
                 series = close_data.iloc[:, 0]
 
             else:
-
                 return None
 
         else:
@@ -501,7 +480,6 @@ def calculate_market_overview(index_name, close_series, signal_date):
         )
 
     latest_close = float(close_series.iloc[-1])
-
     previous_close = float(close_series.iloc[-2])
 
     daily_change = (
@@ -515,9 +493,6 @@ def calculate_market_overview(index_name, close_series, signal_date):
     dma_200 = float(
         close_series.tail(200).mean()
     )
-
-    # Percentage difference between latest close and moving averages.
-    # These are displayed in the email instead of raw DMA values.
 
     dma_50_change = (
         (latest_close / dma_50) - 1
@@ -707,11 +682,17 @@ def format_percentage(value):
 
 def get_rank_row_colour(rank):
 
-    if rank <= 3:
+    # Ranks 1-2: Green
+
+    if rank <= 2:
         return "#E2F3E5"
+
+    # Ranks 3-5: Yellow
 
     if rank <= 5:
         return "#FFF3CD"
+
+    # Ranks 6-10: Red
 
     return "#FCE4E4"
 
@@ -801,64 +782,77 @@ def build_market_overview_html(market_data):
 
             <tr>
                 <td colspan="2"
-                    style="padding:12px 12px;background-color:#F3F4F6;
-                           font-size:14px;font-weight:bold;color:#222222;">
+                    style="padding:12px;
+                           background-color:#F3F4F6;
+                           font-size:14px;
+                           font-weight:bold;
+                           color:#222222;">
                     {escape(item["name"])}
                 </td>
             </tr>
 
             <tr>
                 <td width="50%"
-                    style="padding:11px 12px;border-bottom:1px solid #E5E7EB;
+                    style="padding:11px 12px;
+                           border-bottom:1px solid #E5E7EB;
                            font-size:12px;color:#666666;">
                     Close
                 </td>
 
                 <td width="50%"
-                    style="padding:11px 12px;border-bottom:1px solid #E5E7EB;
-                           text-align:right;font-size:13px;font-weight:bold;">
+                    style="padding:11px 12px;
+                           border-bottom:1px solid #E5E7EB;
+                           text-align:right;
+                           font-size:13px;font-weight:bold;">
                     {format_number(item["close"])}
                 </td>
             </tr>
 
             <tr>
-                <td style="padding:11px 12px;border-bottom:1px solid #E5E7EB;
+                <td style="padding:11px 12px;
+                           border-bottom:1px solid #E5E7EB;
                            font-size:12px;color:#666666;">
                     Daily Change
                 </td>
 
-                <td style="padding:11px 12px;border-bottom:1px solid #E5E7EB;
+                <td style="padding:11px 12px;
+                           border-bottom:1px solid #E5E7EB;
                            text-align:right;font-size:13px;">
                     {create_change_html(item["daily_change"])}
                 </td>
             </tr>
 
             <tr>
-                <td style="padding:11px 12px;border-bottom:1px solid #E5E7EB;
+                <td style="padding:11px 12px;
+                           border-bottom:1px solid #E5E7EB;
                            font-size:12px;color:#666666;">
                     50 DMA Change
                 </td>
 
-                <td style="padding:11px 12px;border-bottom:1px solid #E5E7EB;
+                <td style="padding:11px 12px;
+                           border-bottom:1px solid #E5E7EB;
                            text-align:right;font-size:13px;">
                     {create_change_html(item["dma_50_change"])}
                 </td>
             </tr>
 
             <tr>
-                <td style="padding:11px 12px;border-bottom:1px solid #E5E7EB;
+                <td style="padding:11px 12px;
+                           border-bottom:1px solid #E5E7EB;
                            font-size:12px;color:#666666;">
                     200 DMA Change
                 </td>
 
-                <td style="padding:11px 12px;border-bottom:1px solid #E5E7EB;
+                <td style="padding:11px 12px;
+                           border-bottom:1px solid #E5E7EB;
                            text-align:right;font-size:13px;">
                     {create_change_html(item["dma_200_change"])}
                 </td>
             </tr>
 
             <tr>
-                <td style="padding:11px 12px;font-size:12px;color:#666666;">
+                <td style="padding:11px 12px;
+                           font-size:12px;color:#666666;">
                     Market Position
                 </td>
 
@@ -885,32 +879,41 @@ def build_ranking_html(ranking_df):
 
         rank = int(row["rank"])
 
-        row_colour = get_rank_row_colour(rank)
+        heading_colour = get_rank_row_colour(rank)
 
         consistency_badge = create_badge(
             row["consistency"],
             row["consistency_colour"]
         )
 
-        # Each stock is displayed as a compact card.
-        # The entire card has the rank-specific background colour.
-        # This layout is easier to read on mobile than a seven-column table.
+        # IMPORTANT:
+        # Only the stock heading row gets the rank-specific colour.
+        # The returns and score row always uses a white background.
+        # The rank number is displayed without a # symbol.
 
         cards += f"""
         <table role="presentation"
                cellpadding="0" cellspacing="0" border="0"
                width="100%"
-               style="width:100%;border-collapse:collapse;
-                      margin-top:10px;border:1px solid #E1E1E1;
-                      background-color:{row_colour};">
+               style="width:100%;
+                      border-collapse:collapse;
+                      margin-top:10px;
+                      border:1px solid #E1E1E1;
+                      background-color:#FFFFFF;">
+
+            <!-- COLOURED STOCK HEADING ROW -->
 
             <tr>
-                <td colspan="3"
-                    style="padding:11px 10px;background-color:{row_colour};
-                           font-size:13px;font-weight:bold;">
 
-                    <span style="display:inline-block;margin-right:8px;">
-                        #{rank}
+                <td
+                    style="padding:12px 10px;
+                           background-color:{heading_colour};
+                           font-size:13px;
+                           font-weight:bold;
+                           color:#222222;">
+
+                    <span style="margin-right:8px;">
+                        {rank}
                     </span>
 
                     <span style="color:#222222;">
@@ -919,62 +922,126 @@ def build_ranking_html(ranking_df):
 
                 </td>
 
-                <td style="padding:11px 8px;background-color:{row_colour};
-                           text-align:right;">
+                <td
+                    style="padding:10px 8px;
+                           background-color:{heading_colour};
+                           text-align:right;
+                           white-space:nowrap;">
+
                     {consistency_badge}
+
                 </td>
+
             </tr>
+
+
+            <!-- NORMAL WHITE RETURNS AND SCORE ROW -->
 
             <tr>
 
-                <td width="25%"
-                    style="padding:10px 5px;border-top:1px solid #D7D7D7;
-                           text-align:center;background-color:{row_colour};">
+                <td colspan="2"
+                    style="padding:0;
+                           background-color:#FFFFFF;">
 
-                    <div style="font-size:10px;color:#666666;">3M</div>
+                    <table role="presentation"
+                           cellpadding="0" cellspacing="0" border="0"
+                           width="100%"
+                           style="width:100%;
+                                  border-collapse:collapse;
+                                  background-color:#FFFFFF;">
 
-                    <div style="font-size:12px;font-weight:bold;
-                                color:{get_change_colour(row["return_3m"])};">
-                        {format_percentage(row["return_3m"])}
-                    </div>
+                        <tr>
 
-                </td>
+                            <!-- 3M -->
 
-                <td width="25%"
-                    style="padding:10px 5px;border-top:1px solid #D7D7D7;
-                           text-align:center;background-color:{row_colour};">
+                            <td width="25%"
+                                style="padding:10px 4px;
+                                       border-top:1px solid #E5E7EB;
+                                       text-align:center;
+                                       background-color:#FFFFFF;">
 
-                    <div style="font-size:10px;color:#666666;">6M</div>
+                                <div style="font-size:10px;
+                                            color:#666666;">
+                                    3M
+                                </div>
 
-                    <div style="font-size:12px;font-weight:bold;
-                                color:{get_change_colour(row["return_6m"])};">
-                        {format_percentage(row["return_6m"])}
-                    </div>
+                                <div style="font-size:12px;
+                                            font-weight:bold;
+                                            color:{get_change_colour(row["return_3m"])};">
+                                    {format_percentage(row["return_3m"])}
+                                </div>
 
-                </td>
+                            </td>
 
-                <td width="25%"
-                    style="padding:10px 5px;border-top:1px solid #D7D7D7;
-                           text-align:center;background-color:{row_colour};">
 
-                    <div style="font-size:10px;color:#666666;">12M</div>
+                            <!-- 6M -->
 
-                    <div style="font-size:12px;font-weight:bold;
-                                color:{get_change_colour(row["return_12m"])};">
-                        {format_percentage(row["return_12m"])}
-                    </div>
+                            <td width="25%"
+                                style="padding:10px 4px;
+                                       border-top:1px solid #E5E7EB;
+                                       text-align:center;
+                                       background-color:#FFFFFF;">
 
-                </td>
+                                <div style="font-size:10px;
+                                            color:#666666;">
+                                    6M
+                                </div>
 
-                <td width="25%"
-                    style="padding:10px 5px;border-top:1px solid #D7D7D7;
-                           text-align:center;background-color:{row_colour};">
+                                <div style="font-size:12px;
+                                            font-weight:bold;
+                                            color:{get_change_colour(row["return_6m"])};">
+                                    {format_percentage(row["return_6m"])}
+                                </div>
 
-                    <div style="font-size:10px;color:#666666;">SCORE</div>
+                            </td>
 
-                    <div style="font-size:12px;font-weight:bold;color:#222222;">
-                        {format_number(row["score"])}
-                    </div>
+
+                            <!-- 12M -->
+
+                            <td width="25%"
+                                style="padding:10px 4px;
+                                       border-top:1px solid #E5E7EB;
+                                       text-align:center;
+                                       background-color:#FFFFFF;">
+
+                                <div style="font-size:10px;
+                                            color:#666666;">
+                                    12M
+                                </div>
+
+                                <div style="font-size:12px;
+                                            font-weight:bold;
+                                            color:{get_change_colour(row["return_12m"])};">
+                                    {format_percentage(row["return_12m"])}
+                                </div>
+
+                            </td>
+
+
+                            <!-- SCORE -->
+
+                            <td width="25%"
+                                style="padding:10px 4px;
+                                       border-top:1px solid #E5E7EB;
+                                       text-align:center;
+                                       background-color:#FFFFFF;">
+
+                                <div style="font-size:10px;
+                                            color:#666666;">
+                                    SCORE
+                                </div>
+
+                                <div style="font-size:12px;
+                                            font-weight:bold;
+                                            color:#222222;">
+                                    {format_number(row["score"])}
+                                </div>
+
+                            </td>
+
+                        </tr>
+
+                    </table>
 
                 </td>
 
@@ -1046,8 +1113,10 @@ def build_plain_text_report(
 
     for _, row in ranking_df.iterrows():
 
+        # Rank number without the # symbol.
+
         lines.append(
-            f"#{int(row['rank'])} {row['stock']} | "
+            f"{int(row['rank'])} {row['stock']} | "
             f"{row['consistency']} | "
             f"Score: {format_number(row['score'])}"
         )
@@ -1130,10 +1199,12 @@ def build_html_report(
     <html>
     <head>
         <meta charset="UTF-8">
+
         <meta name="viewport"
               content="width=device-width, initial-scale=1.0">
 
         <style>
+
             body {{
                 margin: 0;
                 padding: 0;
@@ -1145,7 +1216,7 @@ def build_html_report(
 
             .email-container {{
                 width: 100%;
-                max-width: 720px;
+                max-width: 700px;
                 margin: 0 auto;
                 background-color: #FFFFFF;
             }}
@@ -1179,13 +1250,10 @@ def build_html_report(
                     font-size: 16px !important;
                 }}
 
-                .market-card td,
-                .ranking-card td {{
-                    padding-left: 7px !important;
-                    padding-right: 7px !important;
-                }}
             }}
+
         </style>
+
     </head>
 
     <body>
@@ -1196,128 +1264,175 @@ def build_html_report(
                style="width:100%;background-color:#F5F6F8;">
 
             <tr>
+
                 <td align="center" style="padding:10px;">
 
                     <table role="presentation"
                            cellpadding="0" cellspacing="0" border="0"
                            width="100%"
                            class="email-container"
-                           style="width:100%;max-width:720px;
+                           style="width:100%;
+                                  max-width:700px;
                                   background-color:#FFFFFF;
                                   border:1px solid #E5E7EB;">
 
                         <!-- HEADER -->
 
                         <tr>
+
                             <td class="header"
-                                style="background-color:#263445;color:#FFFFFF;
+                                style="background-color:#263445;
+                                       color:#FFFFFF;
                                        padding:24px 20px;">
 
                                 <h1 class="main-title"
-                                    style="margin:0;font-size:22px;
+                                    style="margin:0;
+                                           font-size:22px;
                                            letter-spacing:0.5px;">
+
                                     NIFTY MIDCAP 150
+
                                 </h1>
 
                                 <p style="margin:7px 0 0 0;font-size:15px;">
+
                                     DAILY MOMENTUM REPORT
+
                                 </p>
 
-                                <p style="margin:14px 0 0 0;font-size:13px;
+                                <p style="margin:14px 0 0 0;
+                                          font-size:13px;
                                           color:#DCE3EB;">
+
                                     Signal Date:
                                     <strong>{signal_date_text}</strong>
+
                                 </p>
 
-                                <p style="margin:6px 0 0 0;font-size:13px;
+                                <p style="margin:6px 0 0 0;
+                                          font-size:13px;
                                           color:#DCE3EB;">
+
                                     Top 2 Entry | Top 5 Exit
+
                                 </p>
 
                             </td>
+
                         </tr>
+
 
                         <!-- MAIN CONTENT -->
 
                         <tr>
+
                             <td class="content">
 
-                                <!-- MARKET OVERVIEW -->
+
+                                <!-- 1. MARKET OVERVIEW -->
 
                                 <h2 class="section-title">
+
                                     1. MARKET OVERVIEW
+
                                 </h2>
 
                                 {market_html}
 
 
-                                <!-- MOMENTUM RANKING -->
+                                <!-- 2. TOP 10 MOMENTUM RANKING -->
 
                                 <div style="height:30px;line-height:30px;">
                                     &nbsp;
                                 </div>
 
                                 <h2 class="section-title">
+
                                     2. TOP 10 MOMENTUM RANKING
+
                                 </h2>
 
-                                <p style="font-size:12px;color:#666666;
-                                          margin:0 0 12px 0;line-height:1.5;">
+                                <p style="font-size:12px;
+                                          color:#666666;
+                                          margin:0 0 12px 0;
+                                          line-height:1.5;">
+
                                     Ranked by weighted 3M, 6M and 12M momentum.
+
                                 </p>
 
                                 {ranking_html}
 
 
-                                <!-- STRATEGY FORMULA -->
+                                <!-- 3. STRATEGY FORMULA -->
 
-                                <div style="margin-top:30px;padding:16px;
+                                <div style="margin-top:30px;
+                                            padding:16px;
                                             background-color:#F3F4F6;
                                             border-radius:5px;">
 
-                                    <h2 style="font-size:15px;margin:0 0 12px 0;">
+                                    <h2 style="font-size:15px;
+                                               margin:0 0 12px 0;">
+
                                         3. STRATEGY FORMULA
+
                                     </h2>
 
-                                    <p style="font-size:13px;margin:0;
+                                    <p style="font-size:13px;
+                                              margin:0;
                                               line-height:1.8;">
+
                                         <strong>Momentum Score</strong> =
                                         (50% × 3M Return) +
                                         (30% × 6M Return) +
                                         (20% × 12M Return)
+
                                     </p>
 
-                                    <p style="font-size:11px;color:#666666;
-                                              margin:10px 0 0 0;line-height:1.6;">
+                                    <p style="font-size:11px;
+                                              color:#666666;
+                                              margin:10px 0 0 0;
+                                              line-height:1.6;">
+
                                         3M = 63 trading sessions<br>
                                         6M = 126 trading sessions<br>
                                         12M = 252 trading sessions
+
                                     </p>
 
                                 </div>
 
 
-                                <!-- DATA SOURCES -->
+                                <!-- DATA SOURCES AND DISCLAIMER -->
 
-                                <div style="margin-top:26px;padding-top:15px;
+                                <div style="margin-top:26px;
+                                            padding-top:15px;
                                             border-top:1px solid #E5E7EB;">
 
-                                    <h2 style="font-size:14px;margin:0 0 10px 0;">
+                                    <h2 style="font-size:14px;
+                                               margin:0 0 10px 0;">
+
                                         DATA SOURCES AND DISCLAIMER
+
                                     </h2>
 
-                                    <p style="font-size:11px;color:#666666;
-                                              line-height:1.7;margin:0;">
+                                    <p style="font-size:11px;
+                                              color:#666666;
+                                              line-height:1.7;
+                                              margin:0;">
 
                                         Constituent universe: NSE Indices
                                         current NIFTY Midcap 150 constituent list.
+
                                         <br>
 
                                         Historical prices: Yahoo Finance
                                         adjusted daily closing prices.
+
                                         <br>
 
                                         Stocks successfully ranked: {total_ranked}.
+
                                         <br><br>
 
                                         This report is for informational and
@@ -1330,17 +1445,26 @@ def build_html_report(
 
                                 </div>
 
-                                <p style="font-size:10px;color:#999999;
-                                          text-align:center;margin-top:25px;">
+
+                                <!-- FOOTER -->
+
+                                <p style="font-size:10px;
+                                          color:#999999;
+                                          text-align:center;
+                                          margin-top:25px;">
+
                                     Automated NIFTY Midcap 150 Daily Momentum Report
+
                                 </p>
 
                             </td>
+
                         </tr>
 
                     </table>
 
                 </td>
+
             </tr>
 
         </table>

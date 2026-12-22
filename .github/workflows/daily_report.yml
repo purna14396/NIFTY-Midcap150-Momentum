@@ -2,11 +2,8 @@
 name: NIFTY Midcap 150 Daily Momentum Report
 
 on:
-  # Temporary testing schedule: every 5 minutes
-  schedule:
-    - cron: "*/10 * * * *"
-
-  # Allows manual execution from GitHub Actions
+  # Manual execution from GitHub Actions
+  # Automatic execution is handled by Google Apps Script
   workflow_dispatch:
 
 permissions:

@@ -1,54 +1,62 @@
 
-
-# ==========================================================================================
-# NIFTY MIDCAP 150 - DAILY PURE MOMENTUM EMAIL REPORT
-#
-# UNIVERSE:
-#   Current NIFTY Midcap 150 constituents from NSE
-#
-# DATA:
-#   Historical adjusted prices from Yahoo Finance
+# ==================================================================================================
+# NIFTY MIDCAP 150 - DAILY MOMENTUM REPORT
 #
 # STRATEGY:
-#   3M Momentum  = 63 trading sessions
-#   6M Momentum  = 126 trading sessions
-#   12M Momentum = 252 trading sessions
-#
-#   Score = 50% x 3M + 30% x 6M + 20% x 12M
+#   Universe       : Current NIFTY Midcap 150 constituents
+#   Momentum       : 3M, 6M, 12M
+#   Weighting      : 50% 3M + 30% 6M + 20% 12M
+#   Ranking        : Top 10 stocks
+#   Strategy label : Top 2 Entry | Top 5 Exit
 #
 # REPORT:
-#   1. Signal date
-#   2. NIFTY 50 overview
-#   3. NIFTY Midcap 150 overview
-#   4. Top 10 momentum ranking
+#   1. Market Overview
+#      - NIFTY 50
+#      - NIFTY Midcap 150
+#      - Daily change
+#      - 50 DMA
+#      - 200 DMA
+#      - Strong / Mixed / Weak market position
 #
-# EMAIL:
-#   Gmail SMTP using GitHub Secrets
+#   2. Top 10 Momentum Ranking
+#      - 3M / 6M / 12M returns
+#      - Momentum consistency
+#      - Weighted momentum score
+#      - Entire row colour-coded by rank
 #
-# NO BUY SIGNALS
-# NO SELL SIGNALS
-# NO PORTFOLIO SECTION
-# ==========================================================================================
+#   3. Strategy Formula
+#   4. Data sources and disclaimer
+#
+# DATA:
+#   Constituents : NSE Indices CSV
+#   Price data   : Yahoo Finance adjusted daily closing prices
+#
+# AUTOMATION:
+#   GitHub Actions
+#   Gmail SMTP
+# ==================================================================================================
+
 
 import os
 import sys
 import time
-import smtplib
 import logging
+import smtplib
 import requests
+import numpy as np
 import pandas as pd
 import yfinance as yf
 
 from io import StringIO
-from datetime import datetime, time as dt_time
+from datetime import datetime, time as datetime_time
 from zoneinfo import ZoneInfo
 from email.message import EmailMessage
 from html import escape
 
 
-# ==========================================================================================
-# CONFIGURATION
-# ==========================================================================================
+# ==================================================================================================
+# 1. CONFIGURATION
+# ==================================================================================================
 
 TIMEZONE = "Asia/Kolkata"
 
@@ -63,6 +71,8 @@ WEIGHT_12M = 0.20
 TOP_N = 10
 
 DOWNLOAD_PERIOD = "2y"
+INDEX_DOWNLOAD_PERIOD = "2y"
+
 BATCH_SIZE = 40
 MAX_RETRIES = 3
 
@@ -83,91 +93,105 @@ EMAIL_TO = os.environ.get("EMAIL_TO", "")
 SMTP_SERVER = "smtp.gmail.com"
 SMTP_PORT = 465
 
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/csv,text/plain,*/*"
+}
+
+
+# ==================================================================================================
+# 2. LOGGING
+# ==================================================================================================
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S"
 )
 
-log = logging.getLogger("MomentumReport")
+logger = logging.getLogger(__name__)
 
 
-# ==========================================================================================
-# DATE HELPERS
-# ==========================================================================================
+# ==================================================================================================
+# 3. DATE HANDLING
+# ==================================================================================================
 
-def clean_datetime_index(series):
+def clean_datetime_index(data):
+    """
+    Convert the DataFrame index to timezone-naive normalized dates.
+    """
 
-    series = series.copy()
+    data = data.copy()
 
-    index = pd.to_datetime(series.index)
+    index = pd.to_datetime(data.index)
 
     if index.tz is not None:
         index = index.tz_localize(None)
 
-    series.index = index.normalize()
+    data.index = index.normalize()
 
-    return series.sort_index()
+    return data.sort_index()
 
 
 def get_completed_market_cutoff():
+    """
+    Determine the latest date that can be considered a completed
+    trading session based on Indian market time.
+
+    The actual signal date is later determined from available
+    completed index and stock data.
+    """
 
     now = datetime.now(ZoneInfo(TIMEZONE))
 
-    # Do not use today's incomplete daily candle before 4 PM IST.
-    if now.time() < dt_time(16, 0):
-        return pd.Timestamp(now.date()) - pd.Timedelta(days=1)
+    if now.time() < datetime_time(16, 0):
+        cutoff = now.date() - pd.Timedelta(days=1)
+    else:
+        cutoff = now.date()
 
-    return pd.Timestamp(now.date())
+    return pd.Timestamp(cutoff).normalize()
 
 
-# ==========================================================================================
-# DOWNLOAD CURRENT NIFTY MIDCAP 150 CONSTITUENTS
-# ==========================================================================================
+# ==================================================================================================
+# 4. GET CURRENT NIFTY MIDCAP 150 CONSTITUENTS
+# ==================================================================================================
 
 def get_midcap150_constituents():
 
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
-        ),
-        "Accept": "text/csv,text/plain,*/*",
-        "Referer": "https://www.niftyindices.com/"
-    }
-
     session = requests.Session()
+    session.headers.update(HEADERS)
 
     for url in CONSTITUENT_URLS:
 
         try:
-
-            log.info("Trying constituent source: %s", url)
+            logger.info("Trying constituent source: %s", url)
 
             response = session.get(
                 url,
-                headers=headers,
-                timeout=(5, 12)
+                timeout=(5, 15)
             )
 
             response.raise_for_status()
 
             df = pd.read_csv(StringIO(response.text))
 
-            df.columns = [
-                str(column).strip() for column in df.columns
-            ]
+            symbol_column = None
 
-            symbol_column = next(
-                (
-                    column for column in df.columns
-                    if column.lower() == "symbol"
-                ),
-                None
-            )
+            for column in df.columns:
+
+                if str(column).strip().lower() == "symbol":
+                    symbol_column = column
+                    break
 
             if symbol_column is None:
-                raise ValueError("Symbol column not found.")
+                logger.warning(
+                    "Symbol column not found in source: %s",
+                    url
+                )
+                continue
 
             symbols = (
                 df[symbol_column]
@@ -175,46 +199,52 @@ def get_midcap150_constituents():
                 .astype(str)
                 .str.strip()
                 .str.upper()
-                .unique()
-                .tolist()
             )
 
-            symbols = [
-                symbol + ".NS"
-                for symbol in symbols
-                if symbol and symbol != "NAN"
+            symbols = symbols[
+                (symbols != "") &
+                (symbols != "NAN")
             ]
 
-            if len(symbols) < 100:
-                raise ValueError(
-                    f"Only {len(symbols)} constituents received."
-                )
+            tickers = [
+                symbol if symbol.endswith(".NS") else symbol + ".NS"
+                for symbol in symbols
+            ]
 
-            log.info(
-                "Successfully loaded %s constituents.",
-                len(symbols)
+            tickers = list(dict.fromkeys(tickers))
+
+            if len(tickers) < MINIMUM_RANKED_STOCKS:
+                logger.warning(
+                    "Only %s constituents found. Trying next source.",
+                    len(tickers)
+                )
+                continue
+
+            logger.info(
+                "Successfully loaded %s current constituents.",
+                len(tickers)
             )
 
-            return symbols
+            return tickers
 
         except Exception as error:
 
-            log.warning(
-                "Constituent source failed: %s",
+            logger.warning(
+                "Constituent source error: %s",
                 error
             )
 
     raise RuntimeError(
-        "Unable to obtain the current NIFTY Midcap 150 constituents. "
-        "No report will be sent using an unverified stock universe."
+        "Unable to retrieve a valid NIFTY Midcap 150 constituent list "
+        "from the configured NSE sources."
     )
 
 
-# ==========================================================================================
-# EXTRACT CLOSE PRICES FROM YAHOO FINANCE
-# ==========================================================================================
+# ==================================================================================================
+# 5. EXTRACT CLOSE PRICES FROM YFINANCE DATA
+# ==================================================================================================
 
-def extract_close(data, ticker):
+def extract_close(data, ticker=None):
 
     if data is None or data.empty:
         return None
@@ -223,43 +253,77 @@ def extract_close(data, ticker):
 
         if isinstance(data.columns, pd.MultiIndex):
 
-            if ticker in data.columns.get_level_values(0):
+            close_data = None
 
-                ticker_data = data[ticker]
+            # Common yfinance structure:
+            # Price level first, ticker level second.
+            if "Close" in data.columns.get_level_values(0):
 
-                if "Close" in ticker_data.columns:
-                    return ticker_data["Close"].dropna()
+                close_data = data["Close"]
 
-            if ticker in data.columns.get_level_values(1):
+            # Alternative structure:
+            # Ticker level first, price level second.
+            elif "Close" in data.columns.get_level_values(-1):
 
-                ticker_data = data.xs(
-                    ticker,
+                close_data = data.xs(
+                    "Close",
                     axis=1,
-                    level=1
+                    level=-1
                 )
 
-                if "Close" in ticker_data.columns:
-                    return ticker_data["Close"].dropna()
+            if close_data is None:
+                return None
 
+            if isinstance(close_data, pd.Series):
+                series = close_data
+
+            elif ticker and ticker in close_data.columns:
+                series = close_data[ticker]
+
+            elif len(close_data.columns) == 1:
+                series = close_data.iloc[:, 0]
+
+            else:
+                return None
+
+        else:
+
+            if "Close" not in data.columns:
+                return None
+
+            series = data["Close"]
+
+        series = pd.to_numeric(
+            series,
+            errors="coerce"
+        ).dropna()
+
+        if series.empty:
             return None
 
-        if "Close" in data.columns:
-            return data["Close"].dropna()
+        series.index = pd.to_datetime(series.index)
+
+        if series.index.tz is not None:
+            series.index = series.index.tz_localize(None)
+
+        series.index = series.index.normalize()
+
+        return series.sort_index()
 
     except Exception as error:
 
-        log.warning(
-            "Could not extract %s: %s",
+        logger.warning(
+            "Unable to extract close prices for %s: %s",
             ticker,
             error
         )
 
-    return None
+        return None
 
 
-# ==========================================================================================
-# DOWNLOAD STOCK HISTORICAL DATA IN PARALLEL BATCHES
-# ==========================================================================================
+# ==================================================================================================
+# 6. DOWNLOAD STOCK HISTORICAL DATA
+# ==================================================================================================
 
 def download_stock_data(tickers):
 
@@ -278,11 +342,10 @@ def download_stock_data(tickers):
             start:start + BATCH_SIZE
         ]
 
-        log.info(
-            "Downloading batch %s / %s (%s stocks)",
+        logger.info(
+            "Downloading stock batch %s / %s",
             batch_number,
-            total_batches,
-            len(batch)
+            total_batches
         )
 
         batch_data = None
@@ -299,197 +362,232 @@ def download_stock_data(tickers):
                     group_by="ticker",
                     progress=False,
                     threads=True,
-                    timeout=25
+                    timeout=30
                 )
 
                 if batch_data is not None and not batch_data.empty:
                     break
 
-                raise RuntimeError("Yahoo returned empty data.")
+                logger.warning(
+                    "Empty batch response. Attempt %s / %s",
+                    attempt,
+                    MAX_RETRIES
+                )
 
             except Exception as error:
 
-                log.warning(
-                    "Batch %s attempt %s failed: %s",
-                    batch_number,
+                logger.warning(
+                    "Batch download failed on attempt %s: %s",
                     attempt,
                     error
                 )
 
-                batch_data = None
-
-                if attempt < MAX_RETRIES:
-                    time.sleep(attempt * 2)
+            if attempt < MAX_RETRIES:
+                time.sleep(3 * attempt)
 
         if batch_data is None or batch_data.empty:
 
-            log.warning(
-                "Skipping failed batch %s.",
+            logger.warning(
+                "Skipping failed batch: %s",
                 batch_number
             )
 
             continue
 
+        batch_data = clean_datetime_index(batch_data)
+
         for ticker in batch:
 
-            close = extract_close(
+            series = extract_close(
                 batch_data,
                 ticker
             )
 
-            if close is None or close.empty:
-                continue
+            if series is not None and not series.empty:
+                stock_data[ticker] = series
 
-            close = clean_datetime_index(close)
-
-            stock_data[ticker] = close
-
-        log.info(
-            "Batch %s completed. Total stocks downloaded: %s",
-            batch_number,
+        logger.info(
+            "Successfully collected data for %s stocks so far.",
             len(stock_data)
         )
 
-    log.info(
-        "Successfully downloaded %s stock histories.",
+        time.sleep(1)
+
+    logger.info(
+        "Total stock histories downloaded: %s",
         len(stock_data)
     )
 
     return stock_data
 
 
-# ==========================================================================================
-# DOWNLOAD INDEX DATA
-# ==========================================================================================
+# ==================================================================================================
+# 7. DOWNLOAD INDEX HISTORICAL DATA
+# ==================================================================================================
 
 def download_index_data(ticker):
+
+    logger.info(
+        "Downloading index history: %s",
+        ticker
+    )
 
     for attempt in range(1, MAX_RETRIES + 1):
 
         try:
 
-            log.info("Downloading index: %s", ticker)
-
             data = yf.download(
-                ticker,
-                period="1mo",
+                tickers=ticker,
+                period=INDEX_DOWNLOAD_PERIOD,
                 interval="1d",
                 auto_adjust=True,
                 progress=False,
                 threads=False,
-                timeout=25
+                timeout=30
             )
+
+            if data is None or data.empty:
+                raise RuntimeError("Empty index response.")
+
+            data = clean_datetime_index(data)
 
             close = extract_close(
                 data,
                 ticker
             )
 
-            if close is not None and len(close) >= 2:
+            if close is None or close.empty:
+                raise RuntimeError("Unable to extract index closing prices.")
 
-                return clean_datetime_index(close)
+            logger.info(
+                "Downloaded %s observations for %s",
+                len(close),
+                ticker
+            )
 
-            raise RuntimeError("Insufficient index data.")
+            return close
 
         except Exception as error:
 
-            log.warning(
-                "Index %s attempt %s failed: %s",
-                ticker,
+            logger.warning(
+                "Index download attempt %s failed for %s: %s",
                 attempt,
+                ticker,
                 error
             )
 
             if attempt < MAX_RETRIES:
-                time.sleep(attempt * 2)
+                time.sleep(3 * attempt)
 
     raise RuntimeError(
-        f"Unable to download index data: {ticker}"
+        f"Unable to download index data for {ticker}"
     )
 
 
-# ==========================================================================================
-# FILTER COMPLETED MARKET DATA
-# ==========================================================================================
+# ==================================================================================================
+# 8. FILTER COMPLETED MARKET DATA
+# ==================================================================================================
 
 def filter_completed_data(series, cutoff):
 
-    if series is None or series.empty:
-        return pd.Series(dtype=float)
+    series = series.copy()
 
-    series = clean_datetime_index(series)
-
-    return series[
+    series = series[
         series.index <= cutoff
+    ]
+
+    return series.dropna().sort_index()
+
+
+# ==================================================================================================
+# 9. MARKET OVERVIEW CALCULATIONS
+# ==================================================================================================
+
+def calculate_market_overview(index_name, close_series, signal_date):
+
+    close_series = close_series[
+        close_series.index <= signal_date
     ].dropna().sort_index()
 
+    if len(close_series) < 200:
 
-# ==========================================================================================
-# MARKET OVERVIEW
-# ==========================================================================================
+        raise RuntimeError(
+            f"Insufficient historical data for 200 DMA: {index_name}"
+        )
 
-def calculate_market_overview(close):
+    latest_close = float(close_series.iloc[-1])
 
-    close = close.dropna()
-
-    if len(close) < 2:
-        return None
-
-    latest_close = float(close.iloc[-1])
-    previous_close = float(close.iloc[-2])
+    previous_close = float(close_series.iloc[-2])
 
     daily_change = (
         (latest_close / previous_close) - 1
     ) * 100
 
-    if daily_change > 0:
-        trend = "UP"
-    elif daily_change < 0:
-        trend = "DOWN"
+    dma_50 = float(
+        close_series.tail(50).mean()
+    )
+
+    dma_200 = float(
+        close_series.tail(200).mean()
+    )
+
+    above_50 = latest_close > dma_50
+    above_200 = latest_close > dma_200
+
+    if above_50 and above_200:
+
+        market_position = "Strong"
+        market_colour = "green"
+
+    elif not above_50 and not above_200:
+
+        market_position = "Weak"
+        market_colour = "red"
+
     else:
-        trend = "FLAT"
+
+        market_position = "Mixed"
+        market_colour = "yellow"
 
     return {
+        "name": index_name,
         "close": latest_close,
-        "change": daily_change,
-        "trend": trend
+        "daily_change": daily_change,
+        "dma_50": dma_50,
+        "dma_200": dma_200,
+        "market_position": market_position,
+        "market_colour": market_colour
     }
 
 
-# ==========================================================================================
-# MOMENTUM CALCULATION
-# ==========================================================================================
+# ==================================================================================================
+# 10. CALCULATE MOMENTUM
+# ==================================================================================================
 
-def calculate_momentum(close):
+def calculate_momentum(series, signal_date):
 
-    close = close.dropna()
+    series = series[
+        series.index <= signal_date
+    ].dropna().sort_index()
 
-    required_data = LOOKBACK_12M + 1
+    required_prices = LOOKBACK_12M + 1
 
-    if len(close) < required_data:
+    if len(series) < required_prices:
         return None
 
-    latest_price = float(close.iloc[-1])
+    latest_price = float(series.iloc[-1])
 
     price_3m = float(
-        close.iloc[-(LOOKBACK_3M + 1)]
+        series.iloc[-(LOOKBACK_3M + 1)]
     )
 
     price_6m = float(
-        close.iloc[-(LOOKBACK_6M + 1)]
+        series.iloc[-(LOOKBACK_6M + 1)]
     )
 
     price_12m = float(
-        close.iloc[-(LOOKBACK_12M + 1)]
+        series.iloc[-(LOOKBACK_12M + 1)]
     )
-
-    if min(
-        latest_price,
-        price_3m,
-        price_6m,
-        price_12m
-    ) <= 0:
-        return None
 
     return_3m = (
         (latest_price / price_3m) - 1
@@ -504,315 +602,700 @@ def calculate_momentum(close):
     ) * 100
 
     score = (
-        WEIGHT_3M * return_3m
-        + WEIGHT_6M * return_6m
-        + WEIGHT_12M * return_12m
+        WEIGHT_3M * return_3m +
+        WEIGHT_6M * return_6m +
+        WEIGHT_12M * return_12m
     )
 
+    # Momentum consistency:
+    # Strong = all three returns positive.
+    # Weak   = all three returns negative.
+    # Mixed  = every other combination, including zero returns.
+
+    returns = [
+        return_3m,
+        return_6m,
+        return_12m
+    ]
+
+    if all(value > 0 for value in returns):
+
+        consistency = "Strong"
+        consistency_colour = "green"
+
+    elif all(value < 0 for value in returns):
+
+        consistency = "Weak"
+        consistency_colour = "red"
+
+    else:
+
+        consistency = "Mixed"
+        consistency_colour = "yellow"
+
     return {
-        "Latest_Price": latest_price,
-        "Return_3M": return_3m,
-        "Return_6M": return_6m,
-        "Return_12M": return_12m,
-        "Score": score
+        "return_3m": return_3m,
+        "return_6m": return_6m,
+        "return_12m": return_12m,
+        "score": score,
+        "consistency": consistency,
+        "consistency_colour": consistency_colour
     }
 
 
-# ==========================================================================================
-# GENERATE MOMENTUM RANKINGS
-# ==========================================================================================
+# ==================================================================================================
+# 11. GENERATE TOP 10 RANKING
+# ==================================================================================================
 
 def generate_rankings(stock_data, signal_date):
 
-    results = []
+    rankings = []
 
-    for ticker, close in stock_data.items():
+    for ticker, series in stock_data.items():
 
-        close = filter_completed_data(
-            close,
+        series = series[
+            series.index <= signal_date
+        ].dropna().sort_index()
+
+        # Use only stocks with data available on the signal date.
+        if series.empty or series.index[-1] != signal_date:
+            continue
+
+        momentum = calculate_momentum(
+            series,
             signal_date
         )
-
-        if close.empty:
-            continue
-
-        # Only use stocks with a closing price on the signal date.
-        if close.index[-1] != signal_date:
-            continue
-
-        momentum = calculate_momentum(close)
 
         if momentum is None:
             continue
 
-        results.append({
-
-            "Stock": ticker.replace(".NS", ""),
-
-            "Latest_Price": momentum["Latest_Price"],
-
-            "3M_Return": momentum["Return_3M"],
-
-            "6M_Return": momentum["Return_6M"],
-
-            "12M_Return": momentum["Return_12M"],
-
-            "Score": momentum["Score"]
-
+        rankings.append({
+            "stock": ticker.replace(".NS", ""),
+            **momentum
         })
 
-    if len(results) < MINIMUM_RANKED_STOCKS:
+    if len(rankings) < MINIMUM_RANKED_STOCKS:
 
         raise RuntimeError(
-            f"Only {len(results)} stocks could be ranked. "
-            f"Minimum required: {MINIMUM_RANKED_STOCKS}. "
-            "Report cancelled to prevent an incomplete ranking."
+            f"Only {len(rankings)} stocks could be ranked. "
+            f"At least {MINIMUM_RANKED_STOCKS} are required. "
+            "Report not sent to avoid publishing an incomplete ranking."
         )
 
-    ranking_df = pd.DataFrame(results)
+    df = pd.DataFrame(rankings)
 
-    ranking_df = ranking_df.sort_values(
-        by="Score",
+    df = df.sort_values(
+        by="score",
         ascending=False
     ).reset_index(drop=True)
 
-    ranking_df.insert(
-        0,
-        "Rank",
-        range(1, len(ranking_df) + 1)
+    df["rank"] = df.index + 1
+
+    logger.info(
+        "Successfully ranked %s stocks.",
+        len(df)
     )
 
-    return ranking_df
+    return df.head(TOP_N), len(rankings)
 
 
-# ==========================================================================================
-# FORMAT EMAIL REPORT
-# ==========================================================================================
+# ==================================================================================================
+# 12. FORMATTING HELPERS
+# ==================================================================================================
 
-def build_email_report(
+def format_number(value):
+    return f"{value:,.2f}"
+
+
+def format_percentage(value):
+
+    sign = "+" if value > 0 else ""
+
+    return f"{sign}{value:.2f}%"
+
+
+def get_rank_row_colour(rank):
+
+    if rank <= 3:
+        return "#E2F3E5"
+
+    if rank <= 5:
+        return "#FFF3CD"
+
+    return "#FCE4E4"
+
+
+def get_rank_label(rank):
+
+    if rank <= 3:
+        return "FOCUS"
+
+    if rank <= 5:
+        return "WATCH"
+
+    return "LOWER PRIORITY"
+
+
+def get_badge_style(colour):
+
+    styles = {
+        "green": (
+            "background-color:#DDF2E1;"
+            "color:#216B36;"
+            "border:1px solid #B7DFC0;"
+        ),
+        "yellow": (
+            "background-color:#FFF1CC;"
+            "color:#805B00;"
+            "border:1px solid #F0D98C;"
+        ),
+        "red": (
+            "background-color:#F9DEDE;"
+            "color:#963B3B;"
+            "border:1px solid #EDBABA;"
+        )
+    }
+
+    return styles.get(
+        colour,
+        "background-color:#EEEEEE;color:#444444;"
+    )
+
+
+def create_badge(text, colour):
+
+    style = get_badge_style(colour)
+
+    return (
+        f'<span style="{style}'
+        'display:inline-block;'
+        'padding:5px 9px;'
+        'border-radius:5px;'
+        'font-size:11px;'
+        'font-weight:bold;'
+        'letter-spacing:0.3px;">'
+        f'{escape(str(text).upper())}'
+        '</span>'
+    )
+
+
+# ==================================================================================================
+# 13. BUILD MARKET OVERVIEW HTML
+# ==================================================================================================
+
+def build_market_overview_html(market_data):
+
+    rows = ""
+
+    for item in market_data:
+
+        change_colour = (
+            "#216B36"
+            if item["daily_change"] > 0
+            else "#963B3B"
+            if item["daily_change"] < 0
+            else "#555555"
+        )
+
+        rows += f"""
+        <tr>
+            <td style="padding:11px 10px;border:1px solid #E5E7EB;
+                       font-weight:bold;color:#222222;">
+                {escape(item["name"])}
+            </td>
+
+            <td style="padding:11px 10px;border:1px solid #E5E7EB;
+                       text-align:right;">
+                {format_number(item["close"])}
+            </td>
+
+            <td style="padding:11px 10px;border:1px solid #E5E7EB;
+                       text-align:right;color:{change_colour};
+                       font-weight:bold;">
+                {format_percentage(item["daily_change"])}
+            </td>
+
+            <td style="padding:11px 10px;border:1px solid #E5E7EB;
+                       text-align:right;">
+                {format_number(item["dma_50"])}
+            </td>
+
+            <td style="padding:11px 10px;border:1px solid #E5E7EB;
+                       text-align:right;">
+                {format_number(item["dma_200"])}
+            </td>
+
+            <td style="padding:11px 10px;border:1px solid #E5E7EB;
+                       text-align:center;">
+                {create_badge(item["market_position"], item["market_colour"])}
+            </td>
+        </tr>
+        """
+
+    return f"""
+    <table cellpadding="0" cellspacing="0"
+           style="width:100%;border-collapse:collapse;
+                  font-size:13px;margin-top:12px;">
+
+        <thead>
+            <tr style="background-color:#F3F4F6;">
+                <th style="padding:11px 10px;border:1px solid #E5E7EB;
+                           text-align:left;">Index</th>
+
+                <th style="padding:11px 10px;border:1px solid #E5E7EB;
+                           text-align:right;">Close</th>
+
+                <th style="padding:11px 10px;border:1px solid #E5E7EB;
+                           text-align:right;">Daily Change</th>
+
+                <th style="padding:11px 10px;border:1px solid #E5E7EB;
+                           text-align:right;">50 DMA</th>
+
+                <th style="padding:11px 10px;border:1px solid #E5E7EB;
+                           text-align:right;">200 DMA</th>
+
+                <th style="padding:11px 10px;border:1px solid #E5E7EB;
+                           text-align:center;">Market Position</th>
+            </tr>
+        </thead>
+
+        <tbody>
+            {rows}
+        </tbody>
+
+    </table>
+
+    <p style="font-size:11px;color:#666666;margin-top:9px;">
+        Strong: Index above both moving averages.
+        Mixed: Index above one moving average.
+        Weak: Index below both moving averages.
+    </p>
+    """
+
+
+# ==================================================================================================
+# 14. BUILD MOMENTUM RANKING HTML
+# ==================================================================================================
+
+def build_ranking_html(ranking_df):
+
+    rows = ""
+
+    for _, row in ranking_df.iterrows():
+
+        rank = int(row["rank"])
+
+        row_colour = get_rank_row_colour(rank)
+
+        rank_label = get_rank_label(rank)
+
+        consistency_badge = create_badge(
+            row["consistency"],
+            row["consistency_colour"]
+        )
+
+        # IMPORTANT:
+        # The background colour is applied individually to EVERY cell.
+        # This is more reliable in Gmail than styling only the <tr>.
+
+        cell_style = (
+            f"background-color:{row_colour};"
+            "padding:11px 9px;"
+            "border:1px solid #E5E7EB;"
+            "vertical-align:middle;"
+            "font-size:12px;"
+        )
+
+        rows += f"""
+        <tr>
+
+            <td style="{cell_style}text-align:center;font-weight:bold;">
+                {rank}
+            </td>
+
+            <td style="{cell_style}font-weight:bold;">
+                {escape(str(row["stock"]))}
+                <div style="font-size:10px;color:#666666;
+                            font-weight:normal;margin-top:3px;">
+                    {rank_label}
+                </div>
+            </td>
+
+            <td style="{cell_style}text-align:right;">
+                {format_percentage(row["return_3m"])}
+            </td>
+
+            <td style="{cell_style}text-align:right;">
+                {format_percentage(row["return_6m"])}
+            </td>
+
+            <td style="{cell_style}text-align:right;">
+                {format_percentage(row["return_12m"])}
+            </td>
+
+            <td style="{cell_style}text-align:center;">
+                {consistency_badge}
+            </td>
+
+            <td style="{cell_style}text-align:right;font-weight:bold;">
+                {format_number(row["score"])}
+            </td>
+
+        </tr>
+        """
+
+    return f"""
+    <table cellpadding="0" cellspacing="0"
+           style="width:100%;border-collapse:collapse;
+                  font-size:12px;margin-top:12px;">
+
+        <thead>
+            <tr style="background-color:#263445;color:#FFFFFF;">
+
+                <th style="padding:12px 8px;border:1px solid #263445;">
+                    Rank
+                </th>
+
+                <th style="padding:12px 8px;border:1px solid #263445;
+                           text-align:left;">
+                    Stock
+                </th>
+
+                <th style="padding:12px 8px;border:1px solid #263445;">
+                    3M Return
+                </th>
+
+                <th style="padding:12px 8px;border:1px solid #263445;">
+                    6M Return
+                </th>
+
+                <th style="padding:12px 8px;border:1px solid #263445;">
+                    12M Return
+                </th>
+
+                <th style="padding:12px 8px;border:1px solid #263445;">
+                    Consistency
+                </th>
+
+                <th style="padding:12px 8px;border:1px solid #263445;">
+                    Score
+                </th>
+
+            </tr>
+        </thead>
+
+        <tbody>
+            {rows}
+        </tbody>
+
+    </table>
+
+    <div style="margin-top:14px;font-size:11px;color:#555555;line-height:2;">
+
+        <span style="background-color:#E2F3E5;padding:5px 9px;
+                     border:1px solid #B7DFC0;border-radius:4px;">
+            Ranks 1–3 · Focus
+        </span>
+
+        &nbsp;
+
+        <span style="background-color:#FFF3CD;padding:5px 9px;
+                     border:1px solid #F0D98C;border-radius:4px;">
+            Ranks 4–5 · Watch
+        </span>
+
+        &nbsp;
+
+        <span style="background-color:#FCE4E4;padding:5px 9px;
+                     border:1px solid #EDBABA;border-radius:4px;">
+            Ranks 6–10 · Lower Priority
+        </span>
+
+    </div>
+
+    <p style="font-size:11px;color:#666666;margin-top:12px;">
+        Momentum consistency:
+        Strong = all three periods positive.
+        Mixed = returns are not all positive or all negative.
+        Weak = all three periods negative.
+    </p>
+    """
+
+
+# ==================================================================================================
+# 15. BUILD PLAIN TEXT EMAIL
+# ==================================================================================================
+
+def build_plain_text_report(
     signal_date,
-    nifty50,
-    midcap150,
-    ranking_df
+    market_data,
+    ranking_df,
+    total_ranked
 ):
-
-    date_text = signal_date.strftime("%d-%b-%Y")
-
-    subject = (
-        f"NIFTY Midcap 150 Momentum Report | {date_text}"
-    )
-
-    top_stocks = ranking_df.head(TOP_N)
 
     lines = []
 
-    lines.append(
-        "NIFTY MIDCAP 150 - DAILY MOMENTUM REPORT"
-    )
-
+    lines.append("=" * 75)
+    lines.append("NIFTY MIDCAP 150")
+    lines.append("DAILY MOMENTUM REPORT")
     lines.append("=" * 75)
 
-    lines.append(f"Signal Date : {date_text}")
+    lines.append(
+        f"Signal Date: {signal_date.strftime('%d-%b-%Y')}"
+    )
 
-    lines.append("Strategy    : Top 2 Entry | Top 5 Exit")
+    lines.append("Strategy: Top 2 Entry | Top 5 Exit")
 
     lines.append("")
-
     lines.append("1. MARKET OVERVIEW")
-
     lines.append("-" * 75)
 
-    lines.append(
-        f"{'Index':<24}{'Close':>15}{'Daily Change':>18}{'Trend':>12}"
-    )
+    for item in market_data:
 
-    lines.append("-" * 75)
-
-    lines.append(
-        f"{'NIFTY 50':<24}"
-        f"{nifty50['close']:>15,.2f}"
-        f"{nifty50['change']:>17.2f}%"
-        f"{nifty50['trend']:>12}"
-    )
-
-    lines.append(
-        f"{'NIFTY MIDCAP 150':<24}"
-        f"{midcap150['close']:>15,.2f}"
-        f"{midcap150['change']:>17.2f}%"
-        f"{midcap150['trend']:>12}"
-    )
+        lines.append(
+            f"{item['name']}: "
+            f"Close {format_number(item['close'])} | "
+            f"Daily {format_percentage(item['daily_change'])} | "
+            f"50 DMA {format_number(item['dma_50'])} | "
+            f"200 DMA {format_number(item['dma_200'])} | "
+            f"Position: {item['market_position']}"
+        )
 
     lines.append("")
-
-    lines.append("2. MOMENTUM RANKING - TOP 10")
-
+    lines.append("2. TOP 10 MOMENTUM RANKING")
     lines.append("-" * 75)
 
     lines.append(
-        f"{'Rank':<7}"
+        f"{'Rank':<6}"
         f"{'Stock':<18}"
         f"{'3M':>10}"
         f"{'6M':>10}"
         f"{'12M':>10}"
+        f"{'Consistency':>15}"
         f"{'Score':>10}"
     )
 
-    lines.append("-" * 75)
+    lines.append("-" * 85)
 
-    for _, row in top_stocks.iterrows():
+    for _, row in ranking_df.iterrows():
 
         lines.append(
-            f"{int(row['Rank']):<7}"
-            f"{row['Stock']:<18}"
-            f"{row['3M_Return']:>9.2f}%"
-            f"{row['6M_Return']:>9.2f}%"
-            f"{row['12M_Return']:>9.2f}%"
-            f"{row['Score']:>10.2f}"
+            f"{int(row['rank']):<6}"
+            f"{row['stock']:<18}"
+            f"{format_percentage(row['return_3m']):>10}"
+            f"{format_percentage(row['return_6m']):>10}"
+            f"{format_percentage(row['return_12m']):>10}"
+            f"{row['consistency']:>15}"
+            f"{format_number(row['score']):>10}"
         )
 
+    lines.append("")
+    lines.append("3. STRATEGY FORMULA")
     lines.append("-" * 75)
 
-    lines.append("")
-
-    lines.append("Momentum Formula:")
-
     lines.append(
-        "50% x 3M Return + 30% x 6M Return + 20% x 12M Return"
+        "Momentum Score = (50% x 3M Return) + "
+        "(30% x 6M Return) + (20% x 12M Return)"
     )
 
     lines.append("")
+    lines.append(f"Stocks successfully ranked: {total_ranked}")
+
+    lines.append("")
+    lines.append("DATA SOURCES AND DISCLAIMER")
+    lines.append("-" * 75)
 
     lines.append(
-        f"Stocks successfully ranked: {len(ranking_df)}"
+        "Constituent universe: NSE Indices current NIFTY Midcap 150 list."
+    )
+
+    lines.append(
+        "Historical prices: Yahoo Finance adjusted daily closing prices."
+    )
+
+    lines.append(
+        "This report is for informational and research purposes only. "
+        "It is not personalized investment advice. Review the data "
+        "before making any investment decision."
     )
 
     lines.append("")
+    lines.append("Automated daily report.")
 
-    lines.append(
-        "Data note: Historical prices use Yahoo Finance adjusted closes. "
-        "Constituent universe is obtained from NSE Indices."
+    return "\n".join(lines)
+
+
+# ==================================================================================================
+# 16. BUILD HTML EMAIL
+# ==================================================================================================
+
+def build_html_report(
+    signal_date,
+    market_data,
+    ranking_df,
+    total_ranked
+):
+
+    market_html = build_market_overview_html(
+        market_data
     )
 
-    lines.append("")
-
-    lines.append(
-        "This report is for informational purposes. "
-        "It does not execute trades."
+    ranking_html = build_ranking_html(
+        ranking_df
     )
 
-    plain_text = "\n".join(lines)
+    signal_date_text = signal_date.strftime(
+        "%d %b %Y"
+    )
 
-    # HTML email version
-    html_rows = ""
-
-    for _, row in top_stocks.iterrows():
-
-        html_rows += f"""
-        <tr>
-            <td>{int(row['Rank'])}</td>
-            <td><b>{escape(str(row['Stock']))}</b></td>
-            <td>{row['3M_Return']:.2f}%</td>
-            <td>{row['6M_Return']:.2f}%</td>
-            <td>{row['12M_Return']:.2f}%</td>
-            <td><b>{row['Score']:.2f}</b></td>
-        </tr>
-        """
-
-    html_body = f"""
+    return f"""
+    <!DOCTYPE html>
     <html>
-    <body style="font-family:Arial,sans-serif;color:#222;max-width:850px;">
+    <body style="margin:0;padding:0;background-color:#F5F6F8;
+                 font-family:Arial,Helvetica,sans-serif;color:#222222;">
 
-        <h2>NIFTY MIDCAP 150 - DAILY MOMENTUM REPORT</h2>
+        <div style="max-width:1000px;margin:20px auto;
+                    background-color:#FFFFFF;padding:25px;
+                    border:1px solid #E5E7EB;">
 
-        <p>
-            <b>Signal Date:</b> {date_text}<br>
-            <b>Strategy:</b> Top 2 Entry | Top 5 Exit
-        </p>
+            <div style="background-color:#263445;color:#FFFFFF;
+                        padding:24px 20px;border-radius:6px;">
 
-        <h3>1. MARKET OVERVIEW</h3>
+                <h1 style="margin:0;font-size:22px;letter-spacing:0.5px;">
+                    NIFTY MIDCAP 150
+                </h1>
 
-        <table cellpadding="9" cellspacing="0"
-               style="border-collapse:collapse;width:100%;">
+                <p style="margin:7px 0 0 0;font-size:15px;">
+                    DAILY MOMENTUM REPORT
+                </p>
 
-            <tr style="background:#eeeeee;">
-                <th align="left">Index</th>
-                <th>Close</th>
-                <th>Daily Change</th>
-                <th>Trend</th>
-            </tr>
+                <p style="margin:14px 0 0 0;font-size:13px;color:#DCE3EB;">
+                    Signal Date: <strong>{signal_date_text}</strong>
+                </p>
 
-            <tr>
-                <td>NIFTY 50</td>
-                <td align="right">{nifty50['close']:,.2f}</td>
-                <td align="right">{nifty50['change']:.2f}%</td>
-                <td align="center">{nifty50['trend']}</td>
-            </tr>
+                <p style="margin:6px 0 0 0;font-size:13px;color:#DCE3EB;">
+                    Top 2 Entry | Top 5 Exit
+                </p>
 
-            <tr>
-                <td>NIFTY MIDCAP 150</td>
-                <td align="right">{midcap150['close']:,.2f}</td>
-                <td align="right">{midcap150['change']:.2f}%</td>
-                <td align="center">{midcap150['trend']}</td>
-            </tr>
+            </div>
 
-        </table>
 
-        <h3>2. MOMENTUM RANKING - TOP 10</h3>
+            <!-- MARKET OVERVIEW -->
 
-        <table cellpadding="9" cellspacing="0"
-               style="border-collapse:collapse;width:100%;">
+            <div style="margin-top:28px;">
 
-            <tr style="background:#eeeeee;">
-                <th>Rank</th>
-                <th>Stock</th>
-                <th>3M Return</th>
-                <th>6M Return</th>
-                <th>12M Return</th>
-                <th>Score</th>
-            </tr>
+                <h2 style="font-size:17px;margin:0 0 10px 0;
+                           padding-bottom:10px;border-bottom:2px solid #263445;">
+                    1. MARKET OVERVIEW
+                </h2>
 
-            {html_rows}
+                {market_html}
 
-        </table>
+            </div>
 
-        <br>
 
-        <p>
-            <b>Momentum Formula:</b><br>
-            50% x 3M Return + 30% x 6M Return + 20% x 12M Return
-        </p>
+            <!-- MOMENTUM RANKING -->
 
-        <p>
-            <b>Stocks successfully ranked:</b> {len(ranking_df)}
-        </p>
+            <div style="margin-top:38px;">
 
-        <hr>
+                <h2 style="font-size:17px;margin:0 0 10px 0;
+                           padding-bottom:10px;border-bottom:2px solid #263445;">
+                    2. TOP 10 MOMENTUM RANKING
+                </h2>
 
-        <small>
-            Historical prices use Yahoo Finance adjusted closes.
-            The constituent universe is obtained from NSE Indices.
-            This report is informational and does not execute trades.
-        </small>
+                <p style="font-size:12px;color:#666666;margin:0 0 12px 0;">
+                    Ranked by weighted 3M, 6M and 12M momentum.
+                    Row colours indicate ranking priority.
+                </p>
+
+                {ranking_html}
+
+            </div>
+
+
+            <!-- STRATEGY FORMULA -->
+
+            <div style="margin-top:35px;padding:17px;
+                        background-color:#F3F4F6;border-radius:5px;">
+
+                <h2 style="font-size:15px;margin:0 0 12px 0;">
+                    3. STRATEGY FORMULA
+                </h2>
+
+                <p style="font-size:13px;margin:0;line-height:1.8;">
+                    <strong>Momentum Score</strong> =
+                    (50% × 3M Return) +
+                    (30% × 6M Return) +
+                    (20% × 12M Return)
+                </p>
+
+                <p style="font-size:11px;color:#666666;margin:10px 0 0 0;">
+                    3M = 63 trading sessions |
+                    6M = 126 trading sessions |
+                    12M = 252 trading sessions
+                </p>
+
+            </div>
+
+
+            <!-- DATA SOURCES -->
+
+            <div style="margin-top:28px;padding-top:15px;
+                        border-top:1px solid #E5E7EB;">
+
+                <h2 style="font-size:14px;margin:0 0 10px 0;">
+                    DATA SOURCES AND DISCLAIMER
+                </h2>
+
+                <p style="font-size:11px;color:#666666;line-height:1.7;
+                          margin:0;">
+
+                    Constituent universe: NSE Indices current
+                    NIFTY Midcap 150 constituent list.<br>
+
+                    Historical prices: Yahoo Finance adjusted daily
+                    closing prices.<br>
+
+                    Stocks successfully ranked: {total_ranked}.<br><br>
+
+                    This report is for informational and research
+                    purposes only. It is not personalized investment
+                    advice. Review the data before making any
+                    investment decision.
+
+                </p>
+
+            </div>
+
+
+            <p style="font-size:10px;color:#999999;text-align:center;
+                      margin-top:25px;">
+
+                Automated NIFTY Midcap 150 Daily Momentum Report
+
+            </p>
+
+        </div>
 
     </body>
     </html>
     """
 
-    return subject, plain_text, html_body
 
+# ==================================================================================================
+# 17. SEND EMAIL
+# ==================================================================================================
 
-# ==========================================================================================
-# SEND EMAIL THROUGH GMAIL
-# ==========================================================================================
+def send_email(subject, plain_text, html_content):
 
-def send_email(subject, plain_text, html_body):
+    if not EMAIL_FROM:
+        raise RuntimeError("GMAIL_ADDRESS secret is missing.")
 
-    if not EMAIL_FROM or not EMAIL_PASSWORD or not EMAIL_TO:
+    if not EMAIL_PASSWORD:
+        raise RuntimeError("GMAIL_APP_PASSWORD secret is missing.")
 
-        raise RuntimeError(
-            "Missing email credentials. Check GitHub Secrets: "
-            "GMAIL_ADDRESS, GMAIL_APP_PASSWORD and EMAIL_TO."
-        )
+    if not EMAIL_TO:
+        raise RuntimeError("EMAIL_TO secret is missing.")
 
     message = EmailMessage()
 
@@ -823,11 +1306,13 @@ def send_email(subject, plain_text, html_body):
     message.set_content(plain_text)
 
     message.add_alternative(
-        html_body,
+        html_content,
         subtype="html"
     )
 
-    log.info("Connecting to Gmail SMTP...")
+    logger.info(
+        "Connecting to Gmail SMTP..."
+    )
 
     with smtplib.SMTP_SSL(
         SMTP_SERVER,
@@ -842,60 +1327,75 @@ def send_email(subject, plain_text, html_body):
 
         server.send_message(message)
 
-    log.info(
+    logger.info(
         "Email successfully sent to %s",
         EMAIL_TO
     )
 
 
-# ==========================================================================================
-# MAIN RUNNER
-# ==========================================================================================
+# ==================================================================================================
+# 18. MAIN EXECUTION
+# ==================================================================================================
 
 def main():
 
     start_time = time.time()
 
-    log.info("=" * 70)
-    log.info("Starting NIFTY Midcap 150 Momentum Report")
-    log.info("=" * 70)
+    logger.info("=" * 75)
+    logger.info("NIFTY MIDCAP 150 DAILY MOMENTUM REPORT")
+    logger.info("=" * 75)
 
     cutoff = get_completed_market_cutoff()
 
-    log.info(
-        "Completed market cutoff: %s",
+    logger.info(
+        "Market data cutoff: %s",
         cutoff.strftime("%d-%b-%Y")
     )
 
-    # STEP 1: CURRENT CONSTITUENTS
 
-    log.info("STEP 1: Loading current constituents.")
+    # ------------------------------------------------------------------
+    # STEP 1: GET CURRENT CONSTITUENTS
+    # ------------------------------------------------------------------
+
+    logger.info("Fetching current NIFTY Midcap 150 constituents...")
 
     tickers = get_midcap150_constituents()
 
-    # STEP 2: HISTORICAL STOCK PRICES
 
-    log.info("STEP 2: Downloading historical stock prices.")
+    # ------------------------------------------------------------------
+    # STEP 2: DOWNLOAD STOCK DATA
+    # ------------------------------------------------------------------
 
-    stock_data = download_stock_data(tickers)
+    logger.info("Downloading historical stock data...")
 
-    if len(stock_data) < MINIMUM_RANKED_STOCKS:
-        raise RuntimeError(
-            f"Only {len(stock_data)} stock histories downloaded. "
-            "Report cancelled."
-        )
+    stock_data = download_stock_data(
+        tickers
+    )
 
-    # STEP 3: INDEX PRICES
+    if not stock_data:
+        raise RuntimeError("No stock price data was downloaded.")
 
-    log.info("STEP 3: Downloading index prices.")
+
+    # ------------------------------------------------------------------
+    # STEP 3: DOWNLOAD INDEX DATA
+    # ------------------------------------------------------------------
+
+    logger.info("Downloading NIFTY 50 data...")
 
     nifty50_close = download_index_data(
         NIFTY_50_TICKER
     )
 
+    logger.info("Downloading NIFTY Midcap 150 data...")
+
     midcap_close = download_index_data(
         NIFTY_MIDCAP_TICKER
     )
+
+
+    # ------------------------------------------------------------------
+    # STEP 4: FIND LATEST COMMON COMPLETED SIGNAL DATE
+    # ------------------------------------------------------------------
 
     nifty50_close = filter_completed_data(
         nifty50_close,
@@ -907,98 +1407,122 @@ def main():
         cutoff
     )
 
-    if nifty50_close.empty or midcap_close.empty:
-        raise RuntimeError(
-            "Completed index data is unavailable."
-        )
-
-    # STEP 4: COMMON SIGNAL DATE
-
     common_dates = nifty50_close.index.intersection(
         midcap_close.index
     )
 
     if len(common_dates) == 0:
-        raise RuntimeError(
-            "No common completed index date found."
-        )
+        raise RuntimeError("No common completed index trading date found.")
 
-    signal_date = common_dates[-1]
+    signal_date = common_dates.max()
 
-    log.info(
+    logger.info(
         "Signal date: %s",
         signal_date.strftime("%d-%b-%Y")
     )
 
-    nifty50_close = nifty50_close[
-        nifty50_close.index <= signal_date
-    ]
 
-    midcap_close = midcap_close[
-        midcap_close.index <= signal_date
-    ]
-
+    # ------------------------------------------------------------------
     # STEP 5: MARKET OVERVIEW
+    # ------------------------------------------------------------------
 
-    nifty50 = calculate_market_overview(
-        nifty50_close
-    )
+    logger.info("Calculating market overview and moving averages...")
 
-    midcap150 = calculate_market_overview(
-        midcap_close
-    )
+    market_data = [
 
-    if nifty50 is None or midcap150 is None:
-        raise RuntimeError(
-            "Unable to calculate market overview."
+        calculate_market_overview(
+            "NIFTY 50",
+            nifty50_close,
+            signal_date
+        ),
+
+        calculate_market_overview(
+            "NIFTY Midcap 150",
+            midcap_close,
+            signal_date
         )
 
+    ]
+
+
+    # ------------------------------------------------------------------
     # STEP 6: MOMENTUM RANKING
+    # ------------------------------------------------------------------
 
-    log.info("STEP 6: Calculating momentum rankings.")
+    logger.info("Calculating stock momentum rankings...")
 
-    ranking_df = generate_rankings(
+    ranking_df, total_ranked = generate_rankings(
         stock_data,
         signal_date
     )
 
-    log.info(
-        "Successfully ranked %s stocks.",
-        len(ranking_df)
+
+    # ------------------------------------------------------------------
+    # STEP 7: BUILD EMAIL
+    # ------------------------------------------------------------------
+
+    date_text = signal_date.strftime(
+        "%d-%b-%Y"
     )
 
-    # STEP 7: BUILD REPORT
+    subject = (
+        f"NIFTY Midcap 150 Daily Momentum Report | {date_text}"
+    )
 
-    subject, plain_text, html_body = build_email_report(
+    plain_text = build_plain_text_report(
         signal_date,
-        nifty50,
-        midcap150,
-        ranking_df
+        market_data,
+        ranking_df,
+        total_ranked
     )
 
-    print("\n" + plain_text + "\n")
+    html_content = build_html_report(
+        signal_date,
+        market_data,
+        ranking_df,
+        total_ranked
+    )
 
-    # STEP 8: SEND EMAIL
 
-    log.info("STEP 8: Sending email report.")
+    # ------------------------------------------------------------------
+    # STEP 8: PRINT REPORT TO ACTIONS LOG
+    # ------------------------------------------------------------------
+
+    print("\n")
+    print(plain_text)
+    print("\n")
+
+
+    # ------------------------------------------------------------------
+    # STEP 9: SEND EMAIL
+    # ------------------------------------------------------------------
+
+    logger.info("Sending daily momentum report...")
 
     send_email(
         subject,
         plain_text,
-        html_body
+        html_content
     )
 
-    elapsed = time.time() - start_time
 
-    log.info("=" * 70)
-    log.info("REPORT COMPLETED SUCCESSFULLY")
-    log.info("Execution time: %.2f seconds", elapsed)
-    log.info("=" * 70)
+    # ------------------------------------------------------------------
+    # STEP 10: COMPLETION
+    # ------------------------------------------------------------------
+
+    elapsed_time = time.time() - start_time
+
+    logger.info("=" * 75)
+    logger.info("REPORT COMPLETED SUCCESSFULLY")
+    logger.info("Signal date: %s", date_text)
+    logger.info("Stocks ranked: %s", total_ranked)
+    logger.info("Execution time: %.2f seconds", elapsed_time)
+    logger.info("=" * 75)
 
 
-# ==========================================================================================
-# EXECUTION
-# ==========================================================================================
+# ==================================================================================================
+# 19. SCRIPT ENTRY POINT
+# ==================================================================================================
 
 if __name__ == "__main__":
 
@@ -1008,8 +1532,8 @@ if __name__ == "__main__":
 
     except Exception as error:
 
-        log.exception(
-            "REPORT FAILED: %s",
+        logger.exception(
+            "DAILY MOMENTUM REPORT FAILED: %s",
             error
         )
 

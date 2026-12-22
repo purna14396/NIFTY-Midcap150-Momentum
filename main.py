@@ -636,6 +636,7 @@ def generate_rankings(stock_data, signal_date):
 
         rankings.append({
             "stock": ticker.replace(".NS", ""),
+            "current_price": float(series.iloc[-1]),
             **momentum
         })
 
@@ -917,7 +918,7 @@ def build_ranking_html(ranking_df):
                     </span>
 
                     <span style="color:#222222;">
-                        {escape(str(row["stock"]))}
+                        {escape(str(row["stock"]))} - ₹{format_number(row["current_price"])}
                     </span>
 
                 </td>
@@ -1116,7 +1117,8 @@ def build_plain_text_report(
         # Rank number without the # symbol.
 
         lines.append(
-            f"{int(row['rank'])} {row['stock']} | "
+            f"{int(row['rank'])} {row['stock']} - "
+            f"₹{format_number(row['current_price'])} | "
             f"{row['consistency']} | "
             f"Score: {format_number(row['score'])}"
         )

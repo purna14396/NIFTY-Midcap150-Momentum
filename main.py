@@ -1478,6 +1478,11 @@ def build_html_report(
 # 17. SEND EMAIL
 # ==================================================================================================
 
+
+# ==================================================================================================
+# 17. SEND EMAIL - SUPPORT MULTIPLE RECIPIENTS
+# ==================================================================================================
+
 def send_email(subject, plain_text, html_content):
 
     if not EMAIL_FROM:
@@ -1489,11 +1494,23 @@ def send_email(subject, plain_text, html_content):
     if not EMAIL_TO:
         raise RuntimeError("EMAIL_TO secret is missing.")
 
+    # Split multiple email addresses separated by commas
+    recipients = [
+        email.strip()
+        for email in EMAIL_TO.replace(";", ",").split(",")
+        if email.strip()
+    ]
+
+    if not recipients:
+        raise RuntimeError("No valid email recipients found.")
+
     message = EmailMessage()
 
     message["Subject"] = subject
     message["From"] = EMAIL_FROM
-    message["To"] = EMAIL_TO
+
+    # Display all recipients in the To field
+    message["To"] = ", ".join(recipients)
 
     message.set_content(plain_text)
 
@@ -1502,7 +1519,9 @@ def send_email(subject, plain_text, html_content):
         subtype="html"
     )
 
-    logger.info("Connecting to Gmail SMTP...")
+    logger.info(
+        "Connecting to Gmail SMTP..."
+    )
 
     with smtplib.SMTP_SSL(
         SMTP_SERVER,
@@ -1515,12 +1534,18 @@ def send_email(subject, plain_text, html_content):
             EMAIL_PASSWORD
         )
 
-        server.send_message(message)
+        server.send_message(
+            message,
+            from_addr=EMAIL_FROM,
+            to_addrs=recipients
+        )
 
     logger.info(
-        "Email successfully sent to %s",
-        EMAIL_TO
+        "Email successfully sent to %s recipients: %s",
+        len(recipients),
+        ", ".join(recipients)
     )
+
 
 
 # ==================================================================================================

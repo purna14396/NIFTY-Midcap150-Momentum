@@ -63,6 +63,9 @@ INDEX_DOWNLOAD_PERIOD = "2y"
 
 BATCH_SIZE = 40
 MAX_RETRIES = 3
+INDEX_MAX_RETRIES = 3
+INDEX_RETRY_DELAY_SECONDS = 10
+MAX_FALLBACK_AGE_CALENDAR_DAYS = 5
 
 MINIMUM_RANKED_STOCKS = 100
 
@@ -405,7 +408,9 @@ def download_stock_data(tickers):
                     auto_adjust=True,
                     group_by="ticker",
                     progress=False,
-                    threads=True,
+                    # Avoid yfinance's concurrent SQLite timezone-cache
+                    # access, which can produce "database is locked".
+                    threads=False,
                     timeout=30
                 )
 
@@ -436,6 +441,8 @@ def download_stock_data(tickers):
 
         batch_data = clean_datetime_index(batch_data)
 
+        missing_tickers = []
+
         for ticker in batch:
 
             series = extract_close(
@@ -445,6 +452,46 @@ def download_stock_data(tickers):
 
             if series is not None and not series.empty:
                 stock_data[ticker] = series
+            else:
+                missing_tickers.append(ticker)
+
+        # Retry individual tickers that were absent from the batch response.
+        # This recovers isolated failures without discarding an entire batch.
+        for ticker in missing_tickers:
+
+            recovered = None
+
+            for attempt in range(1, MAX_RETRIES + 1):
+
+                try:
+                    single_data = yf.download(
+                        tickers=ticker,
+                        period=DOWNLOAD_PERIOD,
+                        interval="1d",
+                        auto_adjust=True,
+                        progress=False,
+                        threads=False,
+                        timeout=30
+                    )
+
+                    recovered = extract_close(single_data, ticker)
+
+                    if recovered is not None and not recovered.empty:
+                        stock_data[ticker] = recovered
+                        logger.info("Recovered missing ticker individually: %s", ticker)
+                        break
+
+                except Exception as error:
+                    logger.warning(
+                        "Individual retry %s/%s failed for %s: %s",
+                        attempt, MAX_RETRIES, ticker, error
+                    )
+
+                if attempt < MAX_RETRIES:
+                    time.sleep(3 * attempt)
+
+            if ticker not in stock_data:
+                logger.warning("Ticker remains unavailable after individual retries: %s", ticker)
 
         logger.info(
             "Successfully collected data for %s stocks so far.",
@@ -465,11 +512,13 @@ def download_stock_data(tickers):
 # 7. DOWNLOAD INDEX HISTORICAL DATA
 # ==================================================================================================
 
-def download_index_data(ticker):
+def download_index_data(ticker, expected_date=None):
 
     logger.info("Downloading index history: %s", ticker)
 
-    for attempt in range(1, MAX_RETRIES + 1):
+    latest_close = None
+
+    for attempt in range(1, INDEX_MAX_RETRIES + 1):
 
         try:
 
@@ -488,37 +537,52 @@ def download_index_data(ticker):
 
             data = clean_datetime_index(data)
 
-            close = extract_close(
-                data,
-                ticker
-            )
+            close = extract_close(data, ticker)
 
             if close is None or close.empty:
                 raise RuntimeError("Unable to extract index closing prices.")
 
+            latest_close = close
+            latest_date = close.index.max()
+
             logger.info(
-                "Downloaded %s observations for %s",
-                len(close),
-                ticker
+                "Downloaded %s observations for %s; latest date: %s",
+                len(close), ticker, latest_date.strftime("%d-%b-%Y")
             )
 
-            return close
+            if expected_date is None or latest_date >= expected_date:
+                return close
+
+            logger.warning(
+                "Index data for %s is delayed. Expected at least %s; received %s. "
+                "Retry %s/%s.",
+                ticker,
+                expected_date.strftime("%d-%b-%Y"),
+                latest_date.strftime("%d-%b-%Y"),
+                attempt,
+                INDEX_MAX_RETRIES
+            )
 
         except Exception as error:
 
             logger.warning(
-                "Index download attempt %s failed for %s: %s",
-                attempt,
-                ticker,
-                error
+                "Index download attempt %s/%s failed for %s: %s",
+                attempt, INDEX_MAX_RETRIES, ticker, error
             )
 
-            if attempt < MAX_RETRIES:
-                time.sleep(3 * attempt)
+        if attempt < INDEX_MAX_RETRIES:
+            time.sleep(INDEX_RETRY_DELAY_SECONDS)
 
-    raise RuntimeError(
-        f"Unable to download index data for {ticker}"
-    )
+    if latest_close is not None:
+        logger.error(
+            "Returning last available index history for diagnostics only; "
+            "latest date is %s and expected date is %s.",
+            latest_close.index.max().strftime("%d-%b-%Y"),
+            expected_date.strftime("%d-%b-%Y") if expected_date is not None else "not specified"
+        )
+        return latest_close
+
+    raise RuntimeError(f"Unable to download index data for {ticker}")
 
 
 # ==================================================================================================
@@ -1135,7 +1199,8 @@ def build_plain_text_report(
     signal_date,
     market_data,
     ranking_df,
-    total_ranked
+    total_ranked,
+    data_status="On-time data"
 ):
 
     lines = []
@@ -1148,6 +1213,7 @@ def build_plain_text_report(
     lines.append(
         f"Signal Date: {signal_date.strftime('%d %b %Y')}"
     )
+    lines.append(f"Data Status: {data_status}")
 
     lines.append("")
     lines.append("Top 2 Entry | Top 5 Exit")
@@ -1254,7 +1320,8 @@ def build_html_report(
     signal_date,
     market_data,
     ranking_df,
-    total_ranked
+    total_ranked,
+    data_status="On-time data"
 ):
 
     market_html = build_market_overview_html(
@@ -1268,6 +1335,7 @@ def build_html_report(
     signal_date_text = signal_date.strftime(
         "%d %b %Y"
     )
+    data_status_text = escape(data_status)
 
     return f"""
     <!DOCTYPE html>
@@ -1381,6 +1449,14 @@ def build_html_report(
 
                                     Signal Date:
                                     <strong>{signal_date_text}</strong>
+
+                                </p>
+
+                                <p style="margin:6px 0 0 0;
+                                          font-size:12px;
+                                          color:#DCE3EB;">
+
+                                    Data Status: <strong>{data_status_text}</strong>
 
                                 </p>
 
@@ -1665,13 +1741,15 @@ def main():
     logger.info("Downloading NIFTY 50 data...")
 
     nifty50_close = download_index_data(
-        NIFTY_50_TICKER
+        NIFTY_50_TICKER,
+        expected_date=cutoff
     )
 
     logger.info("Downloading NIFTY Midcap 150 data...")
 
     midcap_close = download_index_data(
-        NIFTY_MIDCAP_TICKER
+        NIFTY_MIDCAP_TICKER,
+        expected_date=cutoff
     )
 
 
@@ -1696,21 +1774,46 @@ def main():
 
     signal_date = common_dates.max()
 
-    # The latest common index date must match the official expected NSE
-    # session. Never silently publish a stale report when Yahoo Finance
-    # has not supplied the expected session's index data.
-    if signal_date != cutoff:
+    # Prefer the expected NSE session, but do not fail the daily report
+    # merely because Yahoo Finance has not published that session yet.
+    # Use the latest date shared by BOTH indices and label the report clearly.
+    data_lag_days = (cutoff - signal_date).days
+
+    if data_lag_days < 0:
         raise RuntimeError(
-            "Expected NSE session data is missing or stale. "
-            f"Expected session: {cutoff.strftime('%d-%b-%Y')}; "
-            f"latest common index date: {signal_date.strftime('%d-%b-%Y')}. "
-            "Report not sent. Check Yahoo Finance/index data and NSE notices."
+            "Common index date is later than the expected market cutoff. "
+            "Refusing to use future-dated data."
         )
 
-    logger.info(
-        "Confirmed expected NSE trading session: %s",
-        signal_date.strftime("%d-%b-%Y")
-    )
+    if data_lag_days > MAX_FALLBACK_AGE_CALENDAR_DAYS:
+        raise RuntimeError(
+            "Yahoo Finance index data is too stale for a safe fallback. "
+            f"Expected session: {cutoff.strftime('%d-%b-%Y')}; "
+            f"latest common date: {signal_date.strftime('%d-%b-%Y')}; "
+            f"lag: {data_lag_days} calendar days. "
+            "Report not sent because the available market data is older "
+            "than the configured fallback limit."
+        )
+
+    if signal_date == cutoff:
+        data_status = "On-time data"
+        logger.info(
+            "Both indices contain the expected NSE session: %s",
+            signal_date.strftime("%d-%b-%Y")
+        )
+    else:
+        data_status = (
+            f"Delayed data — latest common session; "
+            f"{data_lag_days} calendar day(s) behind expected session "
+            f"{cutoff.strftime('%d-%b-%Y')}"
+        )
+        logger.warning(
+            "Yahoo Finance data is delayed. Expected session: %s; "
+            "using latest common completed session: %s (%s calendar days behind).",
+            cutoff.strftime("%d-%b-%Y"),
+            signal_date.strftime("%d-%b-%Y"),
+            data_lag_days
+        )
 
 
     # STEP 5: MARKET OVERVIEW
@@ -1748,22 +1851,25 @@ def main():
 
     date_text = signal_date.strftime("%d-%b-%Y")
 
+    subject_status = " | DELAYED DATA" if signal_date < cutoff else ""
     subject = (
-        f"NIFTY Midcap 150 Daily Momentum Report | {date_text}"
+        f"NIFTY Midcap 150 Daily Momentum Report | {date_text}{subject_status}"
     )
 
     plain_text = build_plain_text_report(
         signal_date,
         market_data,
         ranking_df,
-        total_ranked
+        total_ranked,
+        data_status=data_status
     )
 
     html_content = build_html_report(
         signal_date,
         market_data,
         ranking_df,
-        total_ranked
+        total_ranked,
+        data_status=data_status
     )
 
 

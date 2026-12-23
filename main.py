@@ -1946,6 +1946,13 @@ def main():
         total_constituents
     )
 
+    html_size_kb = len(html_content.encode("utf-8")) / 1024
+
+    logger.info(
+        "HTML email size: %.2f KB",
+        html_size_kb
+    )
+
     # STEP 9: PRINT REPORT TO GITHUB ACTIONS LOG
 
     print("\n")

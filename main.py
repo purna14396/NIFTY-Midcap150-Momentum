@@ -7,11 +7,8 @@
 #   Indices: NSE daily index archive
 #
 # STORAGE:
-#   No database
-#   No SQLite
-#   No CSV history saved
-#   No permanent downloaded files
-#   All historical data is processed in memory
+#   No database / SQLite / permanent CSV history
+#   Historical data is processed in memory only.
 #
 # MOMENTUM:
 #   50% * 3M (63 trading sessions)
@@ -25,7 +22,6 @@
 #
 # IMPORTANT:
 #   NSE raw prices are not automatically adjusted for corporate actions.
-#   This report is not yet equivalent to Yahoo auto_adjust=True.
 #
 # GITHUB SECRETS:
 #   GMAIL_ADDRESS
@@ -110,14 +106,13 @@ logging.basicConfig(
 
 log = logging.getLogger("NSE_MOMENTUM")
 
+SESSION = requests.Session()
+SESSION.headers.update(HEADERS)
+
 
 # =====================================================================================
 # HTTP DOWNLOAD
 # =====================================================================================
-
-SESSION = requests.Session()
-SESSION.headers.update(HEADERS)
-
 
 def download_bytes(url):
 
@@ -209,7 +204,7 @@ def load_constituents():
 
 
 # =====================================================================================
-# NSE STOCK BHAVCOPY PARSER
+# COMMON COLUMN HELPERS
 # =====================================================================================
 
 def normalise_columns(df):
@@ -235,6 +230,10 @@ def find_column(df, candidates):
 
     return None
 
+
+# =====================================================================================
+# NSE STOCK BHAVCOPY PARSER
+# =====================================================================================
 
 def download_stock_day(day, symbols):
 
@@ -311,7 +310,6 @@ def download_stock_day(day, symbols):
         )
 
         df = df.dropna(subset=["CLOSE_VALUE"])
-
         df = df[df["CLOSE_VALUE"] > 0]
 
         if df.empty:
@@ -320,7 +318,7 @@ def download_stock_day(day, symbols):
             )
 
         return pd.DataFrame({
-            "date": pd.to_datetime(day),
+            "date": pd.Timestamp(day),
             "symbol": df[symbol_col].values,
             "close": df["CLOSE_VALUE"].values
         })
@@ -337,7 +335,15 @@ def download_stock_day(day, symbols):
 
 
 # =====================================================================================
-# NSE INDEX ARCHIVE PARSER
+# NSE INDEX ARCHIVE PARSER - FIXED
+#
+# Actual NSE columns include:
+#   Index Name
+#   Index Date
+#   Closing Index Value
+#
+# Previous code searched for a column named only "Closing".
+# This caused every index file to fail parsing.
 # =====================================================================================
 
 def download_index_day(day):
@@ -357,46 +363,40 @@ def download_index_day(day):
             io.BytesIO(content)
         )
 
-        df.columns = [
-            str(column).strip()
-            for column in df.columns
-        ]
+        # Convert column names to a consistent format.
+        # "Closing Index Value" becomes "CLOSINGINDEXVALUE".
+        df = normalise_columns(df)
 
-        name_col = next(
-            (
-                column for column in df.columns
-                if column.lower() == "index name"
-            ),
-            None
-        )
+        name_col = "INDEXNAME"
+        close_col = "CLOSINGINDEXVALUE"
+        date_col = "INDEXDATE"
 
-        close_col = next(
-            (
-                column for column in df.columns
-                if column.lower() == "closing"
-            ),
-            None
-        )
-
-        if not name_col or not close_col:
-
+        if name_col not in df.columns:
             raise ValueError(
-                f"Unexpected index columns: {list(df.columns)}"
+                f"Index name column missing. Found: {list(df.columns)}"
+            )
+
+        if close_col not in df.columns:
+            raise ValueError(
+                f"Closing index value column missing. "
+                f"Found: {list(df.columns)}"
             )
 
         wanted = {
-            "nifty 50": "NIFTY 50",
-            "nifty midcap 150": "NIFTY MIDCAP 150"
+            "NIFTY 50": "NIFTY 50",
+            "NIFTY MIDCAP 150": "NIFTY MIDCAP 150"
         }
 
         df[name_col] = (
             df[name_col]
             .astype(str)
             .str.strip()
-            .str.lower()
+            .str.upper()
         )
 
-        df = df[df[name_col].isin(wanted.keys())].copy()
+        df = df[
+            df[name_col].isin(wanted.keys())
+        ].copy()
 
         df["close"] = pd.to_numeric(
             df[close_col],
@@ -404,19 +404,41 @@ def download_index_day(day):
         )
 
         df = df.dropna(subset=["close"])
+        df = df[df["close"] > 0]
 
         if df.empty:
             return pd.DataFrame(
                 columns=["date", "index", "close"]
             )
 
+        # Use the actual date from NSE where available.
+        if date_col in df.columns:
+
+            parsed_dates = pd.to_datetime(
+                df[date_col],
+                errors="coerce",
+                dayfirst=True
+            )
+
+            df["trade_date"] = parsed_dates
+
+            df["trade_date"] = df["trade_date"].fillna(
+                pd.Timestamp(day)
+            )
+
+        else:
+
+            df["trade_date"] = pd.Timestamp(day)
+
         df["index"] = df[name_col].map(wanted)
 
-        return pd.DataFrame({
-            "date": pd.to_datetime(day),
+        result = pd.DataFrame({
+            "date": pd.to_datetime(df["trade_date"]).values,
             "index": df["index"].values,
             "close": df["close"].values
         })
+
+        return result
 
     except Exception as error:
 
@@ -458,6 +480,9 @@ def get_trading_candidate_dates():
 def download_all_history(symbols):
 
     dates = get_trading_candidate_dates()
+
+    if not dates:
+        raise RuntimeError("No historical dates generated")
 
     log.info(
         "Downloading historical data from %s to %s",
@@ -546,6 +571,9 @@ def download_all_history(symbols):
         ignore_index=True
     )
 
+    stocks["date"] = pd.to_datetime(stocks["date"])
+    indices["date"] = pd.to_datetime(indices["date"])
+
     stocks = stocks.drop_duplicates(
         subset=["symbol", "date"]
     )
@@ -571,6 +599,21 @@ def download_all_history(symbols):
         "Index records downloaded: %s",
         len(indices)
     )
+
+    # Check that both required index series are present.
+    available_indices = set(indices["index"].unique())
+
+    required_indices = {
+        "NIFTY 50",
+        "NIFTY MIDCAP 150"
+    }
+
+    missing_indices = required_indices - available_indices
+
+    if missing_indices:
+        raise RuntimeError(
+            f"Required index data missing: {sorted(missing_indices)}"
+        )
 
     return stocks, indices
 
@@ -600,11 +643,9 @@ def get_market_overview(series):
         return None
 
     close = float(series.iloc[-1])
-
     previous = float(series.iloc[-2])
 
     dma50 = float(series.tail(50).mean())
-
     dma200 = float(series.tail(200).mean())
 
     daily_change = (
@@ -665,8 +706,9 @@ def calculate_return(series, lookback):
 def calculate_rankings(stocks, signal_date, symbols):
 
     records = []
-
     missing = []
+
+    signal_date = pd.Timestamp(signal_date)
 
     for symbol in symbols:
 
@@ -679,13 +721,11 @@ def calculate_rankings(stocks, signal_date, symbols):
         ].sort_values("date")
 
         if df.empty:
-
             missing.append(symbol)
             continue
 
-        # Only use a stock with a price on the signal date.
-        if df["date"].iloc[-1] != signal_date:
-
+        # Require a stock price on the actual signal date.
+        if pd.Timestamp(df["date"].iloc[-1]) != signal_date:
             missing.append(symbol)
             continue
 
@@ -707,7 +747,6 @@ def calculate_rankings(stocks, signal_date, symbols):
         )
 
         if r3 is None or r6 is None or r12 is None:
-
             missing.append(symbol)
             continue
 
@@ -750,12 +789,10 @@ def calculate_rankings(stocks, signal_date, symbols):
 # =====================================================================================
 
 def money(value):
-
     return f"₹{value:,.2f}"
 
 
 def percentage(value):
-
     return f"{value:+.2f}%"
 
 
@@ -952,9 +989,7 @@ TOP {TOP_N}
 def send_email(subject, html, plain):
 
     gmail = os.getenv("GMAIL_ADDRESS")
-
     password = os.getenv("GMAIL_APP_PASSWORD")
-
     recipients = os.getenv("EMAIL_TO")
 
     if not gmail or not password or not recipients:
@@ -969,12 +1004,13 @@ def send_email(subject, html, plain):
         if address.strip()
     ]
 
+    if not recipient_list:
+        raise RuntimeError("EMAIL_TO does not contain a valid recipient")
+
     message = MIMEMultipart("alternative")
 
     message["From"] = gmail
-
     message["To"] = ", ".join(recipient_list)
-
     message["Subject"] = subject
 
     message.attach(
@@ -1063,7 +1099,6 @@ def main():
     ]
 
     nifty50_info = get_market_overview(nifty50)
-
     midcap_info = get_market_overview(midcap)
 
     ranked, missing = calculate_rankings(
@@ -1137,5 +1172,4 @@ def main():
 
 
 if __name__ == "__main__":
-
     main()

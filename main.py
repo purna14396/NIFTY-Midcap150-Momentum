@@ -90,6 +90,39 @@ HEADERS = {
 }
 
 
+# Official NSE Capital Market holiday calendar.
+# Update these dates whenever NSE publishes a new annual holiday circular
+# or an additional trading-session circular.
+# Source: https://www.nseindia.in/resources/exchange-communication-holidays
+#
+# Special sessions are listed separately because they can occur on a
+# weekend or on a date otherwise designated as a trading holiday.
+NSE_TRADING_HOLIDAYS = {
+    2026: {
+        "2026-01-15", "2026-01-26",
+        "2026-03-03", "2026-03-26", "2026-03-31",
+        "2026-04-03", "2026-04-14",
+        "2026-05-01", "2026-05-28",
+        "2026-06-26", "2026-09-14",
+        "2026-10-02", "2026-10-20",
+        "2026-11-10", "2026-11-24",
+        "2026-12-25",
+    },
+    2027: {
+        "2027-01-26", "2027-03-10", "2027-03-22",
+        "2027-03-26", "2027-04-14", "2027-04-15",
+        "2027-04-19", "2027-05-17", "2027-06-16",
+        # October 29 is omitted here: NSE has scheduled a special
+        # Muhurat trading session on this date.
+    },
+}
+
+NSE_SPECIAL_TRADING_SESSIONS = {
+    2026: {"2026-11-08"},  # Diwali Muhurat Trading
+    2027: {"2027-10-29"},  # Diwali Muhurat Trading
+}
+
+
 # ==================================================================================================
 # 2. LOGGING
 # ==================================================================================================
@@ -121,16 +154,56 @@ def clean_datetime_index(data):
     return data.sort_index()
 
 
+def get_expected_nse_session_date(cutoff):
+
+    """Return the latest expected NSE equity session on/before cutoff.
+
+    Weekends and official holidays are skipped. Official special sessions
+    are included, even when they fall on weekends or holiday dates.
+    The function fails closed if the relevant annual calendar is missing.
+    """
+
+    current_date = pd.Timestamp(cutoff).date()
+
+    for _ in range(15):
+
+        date_text = current_date.isoformat()
+        year = current_date.year
+
+        if year not in NSE_TRADING_HOLIDAYS or year not in NSE_SPECIAL_TRADING_SESSIONS:
+            raise RuntimeError(
+                f"NSE holiday calendar for {year} is not configured. "
+                "Update NSE_TRADING_HOLIDAYS and NSE_SPECIAL_TRADING_SESSIONS "
+                "from the official NSE calendar before running the report."
+            )
+
+        if date_text in NSE_SPECIAL_TRADING_SESSIONS[year]:
+            return pd.Timestamp(current_date).normalize()
+
+        is_weekday = current_date.weekday() < 5
+        is_holiday = date_text in NSE_TRADING_HOLIDAYS[year]
+
+        if is_weekday and not is_holiday:
+            return pd.Timestamp(current_date).normalize()
+
+        current_date -= pd.Timedelta(days=1)
+
+    raise RuntimeError(
+        "Could not identify the latest expected NSE trading session "
+        "within the calendar lookback window."
+    )
+
+
 def get_completed_market_cutoff():
 
     now = datetime.now(ZoneInfo(TIMEZONE))
 
     if now.time() < datetime_time(16, 0):
-        cutoff = now.date() - pd.Timedelta(days=1)
+        raw_cutoff = pd.Timestamp(now.date() - pd.Timedelta(days=1))
     else:
-        cutoff = now.date()
+        raw_cutoff = pd.Timestamp(now.date())
 
-    return pd.Timestamp(cutoff).normalize()
+    return get_expected_nse_session_date(raw_cutoff)
 
 
 # ==================================================================================================
@@ -1623,8 +1696,19 @@ def main():
 
     signal_date = common_dates.max()
 
+    # The latest common index date must match the official expected NSE
+    # session. Never silently publish a stale report when Yahoo Finance
+    # has not supplied the expected session's index data.
+    if signal_date != cutoff:
+        raise RuntimeError(
+            "Expected NSE session data is missing or stale. "
+            f"Expected session: {cutoff.strftime('%d-%b-%Y')}; "
+            f"latest common index date: {signal_date.strftime('%d-%b-%Y')}. "
+            "Report not sent. Check Yahoo Finance/index data and NSE notices."
+        )
+
     logger.info(
-        "Signal date: %s",
+        "Confirmed expected NSE trading session: %s",
         signal_date.strftime("%d-%b-%Y")
     )
 

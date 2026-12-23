@@ -15,13 +15,12 @@
 #   30% * 6M (126 trading sessions)
 #   20% * 12M (252 trading sessions)
 #
-# REPORT:
-#   NIFTY 50 market overview
-#   NIFTY Midcap 150 market overview
-#   Top 10 momentum stocks
-#
-# IMPORTANT:
-#   NSE raw prices are not automatically adjusted for corporate actions.
+# EMAIL:
+#   Original PDF-style layout
+#   Responsive for mobile and desktop
+#   Top 2    : Light green
+#   Top 3-5  : Light yellow
+#   Top 6-10 : Light red
 #
 # GITHUB SECRETS:
 #   GMAIL_ADDRESS
@@ -44,6 +43,7 @@ from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from html import escape
 
 
 # =====================================================================================
@@ -63,6 +63,11 @@ WEIGHT_6M = 0.30
 WEIGHT_12M = 0.20
 
 TOP_N = 10
+
+# Report header strategy label only.
+# This does not change the ranking calculation.
+STRATEGY_LABEL = "Top 2 Entry | Top 5 Exit"
+
 MINIMUM_RANKED_STOCKS = 100
 
 MAX_WORKERS = 3
@@ -87,6 +92,47 @@ INDEX_URL = (
 SMTP_SERVER = "smtp.gmail.com"
 SMTP_PORT = 465
 
+
+# =====================================================================================
+# EMAIL COLOURS
+# =====================================================================================
+
+COLORS = {
+    "header": "#263445",
+    "page": "#F3F5F7",
+    "white": "#FFFFFF",
+    "text": "#252525",
+    "muted": "#777777",
+    "border": "#E2E5E9",
+    "panel": "#F5F6F8",
+
+    "top2_bg": "#DDF2E1",
+    "top2_text": "#216B36",
+
+    "top5_bg": "#FFF3CD",
+    "top5_text": "#946200",
+
+    "top10_bg": "#FCE4E4",
+    "top10_text": "#B42318",
+
+    "positive": "#216B36",
+    "negative": "#A33D3D",
+
+    "strong_bg": "#E2F3E5",
+    "strong_text": "#216B36",
+
+    "moderate_bg": "#FFF3CD",
+    "moderate_text": "#946200",
+
+    "weak_bg": "#FCE4E4",
+    "weak_text": "#B42318",
+
+    "warning_bg": "#FFF8E7",
+    "warning_border": "#E9CF83",
+    "warning_text": "#805B13",
+}
+
+
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -98,6 +144,7 @@ HEADERS = {
     "Referer": "https://www.nseindia.com/",
     "Connection": "keep-alive",
 }
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -335,11 +382,6 @@ def download_stock_day(day, symbols):
 
 # =====================================================================================
 # NSE INDEX ARCHIVE PARSER
-#
-# Actual NSE columns include:
-#   Index Name
-#   Index Date
-#   Closing Index Value
 # =====================================================================================
 
 def download_index_day(day):
@@ -709,7 +751,7 @@ def calculate_rankings(stocks, signal_date, symbols):
 
 
 # =====================================================================================
-# EMAIL FORMATTING - ORIGINAL TEMPLATE RESTORED
+# EMAIL HELPERS
 # =====================================================================================
 
 def money(value):
@@ -720,62 +762,321 @@ def percentage(value):
     return f"{value:+.2f}%"
 
 
+def safe_text(value):
+    return escape(str(value), quote=True)
+
+
 def percentage_html(value):
 
-    color = "#15803d" if value >= 0 else "#dc2626"
+    color = (
+        COLORS["positive"]
+        if value >= 0
+        else COLORS["negative"]
+    )
 
     return (
-        f"<span style='color:{color};font-weight:600;'>"
+        f"<span style='color:{color};font-weight:700;'>"
         f"{percentage(value)}</span>"
     )
 
 
-def market_row(name, data, row_number=0):
+def momentum_status(row):
 
-    background = "#ffffff" if row_number % 2 == 0 else "#f8fafc"
+    positive_periods = sum([
+        row["return_3m"] > 0,
+        row["return_6m"] > 0,
+        row["return_12m"] > 0
+    ])
+
+    if positive_periods == 3:
+        return "STRONG"
+
+    if row["score"] > 0:
+        return "MODERATE"
+
+    return "WEAK"
+
+
+def badge_html(status):
+
+    palettes = {
+        "STRONG": (
+            COLORS["strong_bg"],
+            COLORS["strong_text"]
+        ),
+        "MODERATE": (
+            COLORS["moderate_bg"],
+            COLORS["moderate_text"]
+        ),
+        "WEAK": (
+            COLORS["weak_bg"],
+            COLORS["weak_text"]
+        ),
+        "MIXED": (
+            COLORS["moderate_bg"],
+            COLORS["moderate_text"]
+        )
+    }
+
+    background, foreground = palettes.get(
+        status.upper(),
+        ("#EEEEEE", "#444444")
+    )
+
+    return f"""
+    <span style="
+        display:inline-block;
+        background:{background};
+        color:{foreground};
+        border-radius:5px;
+        padding:5px 10px;
+        font-size:10px;
+        line-height:1.2;
+        font-weight:700;
+        letter-spacing:0.3px;
+        white-space:nowrap;
+    ">
+        {safe_text(status.upper())}
+    </span>
+    """
+
+
+def ranking_colors(rank):
+
+    if rank <= 2:
+        return COLORS["top2_bg"], COLORS["top2_text"]
+
+    if rank <= 5:
+        return COLORS["top5_bg"], COLORS["top5_text"]
+
+    return COLORS["top10_bg"], COLORS["top10_text"]
+
+
+# =====================================================================================
+# MARKET OVERVIEW CARD
+# =====================================================================================
+
+def market_card(name, data):
 
     if data is None:
 
         return f"""
-        <tr style="background:{background};">
-            <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;">
-                <b>{name}</b>
+        <table role="presentation" width="100%" cellpadding="0"
+               cellspacing="0" style="
+                   width:100%;
+                   border-collapse:collapse;
+                   margin-bottom:12px;
+                   border:1px solid {COLORS['border']};
+               ">
+            <tr>
+                <td style="
+                    padding:13px;
+                    background:{COLORS['panel']};
+                    font-size:14px;
+                    font-weight:700;
+                ">
+                    {safe_text(name)}
+                </td>
+            </tr>
+            <tr>
+                <td style="padding:14px;font-size:12px;color:#777777;">
+                    Insufficient data
+                </td>
+            </tr>
+        </table>
+        """
+
+    status = data["status"].upper()
+
+    rows = [
+        ("Close", money(data["close"]), "#252525"),
+        ("Daily Change", percentage(data["daily_change"]),
+         COLORS["positive"] if data["daily_change"] >= 0 else COLORS["negative"]),
+        ("50 DMA Change", percentage(data["vs_50dma"]),
+         COLORS["positive"] if data["vs_50dma"] >= 0 else COLORS["negative"]),
+        ("200 DMA Change", percentage(data["vs_200dma"]),
+         COLORS["positive"] if data["vs_200dma"] >= 0 else COLORS["negative"]),
+    ]
+
+    metric_rows = ""
+
+    for label, value, color in rows:
+
+        metric_rows += f"""
+        <tr>
+            <td style="
+                padding:10px 12px;
+                border-bottom:1px solid {COLORS['border']};
+                color:#777777;
+                font-size:12px;
+            ">
+                {label}
             </td>
-            <td colspan="5" style="padding:11px 12px;border-bottom:1px solid #e2e8f0;">
-                Insufficient data
+            <td align="right" style="
+                padding:10px 12px;
+                border-bottom:1px solid {COLORS['border']};
+                color:{color};
+                font-size:12px;
+                font-weight:700;
+                white-space:nowrap;
+            ">
+                {value}
             </td>
         </tr>
         """
 
-    status_color = {
-        "Strong": "#15803d",
-        "Weak": "#dc2626",
-        "Mixed": "#a16207"
-    }.get(data["status"], "#1e293b")
-
     return f"""
-    <tr style="background:{background};">
-        <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;">
-            <b>{name}</b>
-        </td>
-        <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;white-space:nowrap;">
-            {money(data['close'])}
-        </td>
-        <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;">
-            {percentage_html(data['daily_change'])}
-        </td>
-        <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;">
-            {percentage_html(data['vs_50dma'])}
-        </td>
-        <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;">
-            {percentage_html(data['vs_200dma'])}
-        </td>
-        <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;">
-            <b style="color:{status_color};">{data['status']}</b>
-        </td>
-    </tr>
+    <table role="presentation" width="100%" cellpadding="0"
+           cellspacing="0" style="
+               width:100%;
+               border-collapse:collapse;
+               margin-bottom:12px;
+               border:1px solid {COLORS['border']};
+           ">
+
+        <tr>
+            <td colspan="2" style="
+                padding:13px 12px;
+                background:{COLORS['panel']};
+                color:{COLORS['text']};
+                font-size:14px;
+                font-weight:700;
+                border-bottom:1px solid {COLORS['border']};
+            ">
+                {safe_text(name)}
+            </td>
+        </tr>
+
+        {metric_rows}
+
+        <tr>
+            <td style="
+                padding:11px 12px;
+                color:#777777;
+                font-size:12px;
+            ">
+                Market Position
+            </td>
+            <td align="right" style="padding:9px 12px;">
+                {badge_html(status)}
+            </td>
+        </tr>
+
+    </table>
     """
 
+
+# =====================================================================================
+# STOCK RANKING CARD
+# =====================================================================================
+
+def stock_card(row):
+
+    rank = int(row["rank"])
+
+    background, rank_text = ranking_colors(rank)
+
+    status = momentum_status(row)
+
+    symbol = safe_text(row["symbol"])
+    price = money(row["close"])
+
+    metrics = [
+        ("3M", row["return_3m"], False),
+        ("6M", row["return_6m"], False),
+        ("12M", row["return_12m"], False),
+        ("SCORE", row["score"], True)
+    ]
+
+    metric_cells = ""
+
+    for label, value, is_score in metrics:
+
+        if is_score:
+            value_html = (
+                f"<span style='font-weight:700;color:#252525;'>"
+                f"{value:.2f}</span>"
+            )
+        else:
+            value_html = percentage_html(value)
+
+        metric_cells += f"""
+        <td width="25%" align="center" valign="middle"
+            style="
+                width:25%;
+                padding:10px 3px 12px 3px;
+                background:#FFFFFF;
+            ">
+            <div style="
+                color:#858585;
+                font-size:10px;
+                line-height:1.4;
+                margin-bottom:4px;
+                letter-spacing:0.2px;
+            ">
+                {label}
+            </div>
+            <div style="
+                font-size:12px;
+                line-height:1.4;
+                white-space:nowrap;
+            ">
+                {value_html}
+            </div>
+        </td>
+        """
+
+    return f"""
+    <table role="presentation" width="100%" cellpadding="0"
+           cellspacing="0" style="
+               width:100%;
+               border-collapse:collapse;
+               border:1px solid {COLORS['border']};
+               margin-bottom:11px;
+           ">
+
+        <!-- STOCK TITLE STRIP -->
+
+        <tr>
+            <td style="
+                background:{background};
+                padding:10px 11px;
+            ">
+                <table role="presentation" width="100%"
+                       cellpadding="0" cellspacing="0"
+                       style="width:100%;border-collapse:collapse;">
+                    <tr>
+                        <td valign="middle" style="
+                            font-size:12px;
+                            line-height:1.5;
+                            color:{rank_text};
+                            font-weight:700;
+                            padding-right:5px;
+                        ">
+                            {rank}&nbsp;&nbsp; {symbol} - {price}
+                        </td>
+                        <td align="right" valign="middle"
+                            width="1%" style="white-space:nowrap;">
+                            {badge_html(status)}
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <!-- METRICS -->
+
+        <tr>
+            {metric_cells}
+        </tr>
+
+    </table>
+    """
+
+
+# =====================================================================================
+# BUILD EMAIL
+# =====================================================================================
 
 def build_email(
     signal_date,
@@ -787,44 +1088,21 @@ def build_email(
     signal_age
 ):
 
-    # -------------------------------------------------------------------------
-    # MOMENTUM TABLE ROWS
-    # -------------------------------------------------------------------------
-
-    stock_rows = []
-
-    for index, (_, row) in enumerate(ranked.head(TOP_N).iterrows()):
-
-        background = "#ffffff" if index % 2 == 0 else "#f8fafc"
-
-        stock_rows.append(f"""
-        <tr style="background:{background};">
-            <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;text-align:center;">
-                <b>{int(row['rank'])}</b>
-            </td>
-            <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;">
-                <b>{row['symbol']}</b>
-            </td>
-            <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;white-space:nowrap;">
-                {money(row['close'])}
-            </td>
-            <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;">
-                {percentage_html(row['return_3m'])}
-            </td>
-            <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;">
-                {percentage_html(row['return_6m'])}
-            </td>
-            <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;">
-                {percentage_html(row['return_12m'])}
-            </td>
-            <td style="padding:11px 12px;border-bottom:1px solid #e2e8f0;text-align:center;">
-                <b>{row['score']:.2f}</b>
-            </td>
-        </tr>
-        """)
+    signal_date_text = signal_date.strftime("%d %b %Y")
 
     # -------------------------------------------------------------------------
-    # DATA QUALITY WARNINGS
+    # DATA STATUS
+    # -------------------------------------------------------------------------
+
+    if signal_age <= 1:
+        data_status = "LATEST COMMON SESSION"
+    else:
+        data_status = (
+            f"DELAYED DATA - {signal_age} CALENDAR DAYS OLD"
+        )
+
+    # -------------------------------------------------------------------------
+    # WARNING PANEL
     # -------------------------------------------------------------------------
 
     warnings = []
@@ -832,119 +1110,90 @@ def build_email(
     if len(ranked) < total_constituents:
 
         warnings.append(
-            f"Only {len(ranked)} of {total_constituents} "
-            f"constituents were ranked. "
-            f"Missing/stale/insufficient history: {missing_count}."
+            f"{len(ranked)} of {total_constituents} constituents ranked. "
+            f"Missing, stale or insufficient history: {missing_count}."
         )
 
     if len(ranked) < MINIMUM_RANKED_STOCKS:
 
         warnings.append(
-            "CRITICAL: Fewer than 100 stocks ranked. "
-            "Do not rely on this report for trading decisions."
+            "Low stock coverage. Review data before relying on this report."
         )
 
     if signal_age > 4:
 
         warnings.append(
-            f"STALE DATA WARNING: Latest common index date is "
-            f"{signal_age} calendar days old."
+            "The latest common market session is several calendar days old."
         )
 
     warning_html = ""
 
     if warnings:
 
-        warning_items = "".join(
+        warning_rows = "".join(
             f"""
-            <p style="
-                margin:5px 0;
-                color:#92400e;
-                font-size:13px;
-                line-height:1.5;
-            ">
-                <b>Warning:</b> {warning}
-            </p>
+            <tr>
+                <td style="
+                    padding:4px 0;
+                    color:{COLORS['warning_text']};
+                    font-size:12px;
+                    line-height:1.5;
+                ">
+                    {safe_text(warning)}
+                </td>
+            </tr>
             """
             for warning in warnings
         )
 
         warning_html = f"""
-        <div style="
-            background:#fffbeb;
-            border:1px solid #fcd34d;
-            border-radius:6px;
-            padding:10px 14px;
-            margin:18px 0;
-        ">
-            {warning_items}
-        </div>
+        <table role="presentation" width="100%" cellpadding="0"
+               cellspacing="0" style="
+                   width:100%;
+                   border-collapse:collapse;
+                   margin:12px 0 18px 0;
+                   background:{COLORS['warning_bg']};
+                   border:1px solid {COLORS['warning_border']};
+               ">
+            <tr>
+                <td style="padding:10px 13px;">
+                    <div style="
+                        font-size:12px;
+                        font-weight:700;
+                        color:{COLORS['warning_text']};
+                        margin-bottom:5px;
+                    ">
+                        DATA QUALITY NOTICE
+                    </div>
+                    <table role="presentation" width="100%"
+                           cellpadding="0" cellspacing="0">
+                        {warning_rows}
+                    </table>
+                </td>
+            </tr>
+        </table>
         """
 
     # -------------------------------------------------------------------------
-    # MARKET OVERVIEW TABLE
+    # MARKET CARDS
     # -------------------------------------------------------------------------
 
-    market_html = f"""
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
-           style="
-               width:100%;
-               border-collapse:collapse;
-               font-family:Arial,Helvetica,sans-serif;
-               font-size:13px;
-               color:#1e293b;
-               border:1px solid #e2e8f0;
-           ">
-        <thead>
-            <tr style="background:#1e293b;color:#ffffff;">
-                <th align="left" style="padding:12px;">Index</th>
-                <th align="left" style="padding:12px;">Close</th>
-                <th align="left" style="padding:12px;">Daily %</th>
-                <th align="left" style="padding:12px;">Vs 50 DMA</th>
-                <th align="left" style="padding:12px;">Vs 200 DMA</th>
-                <th align="left" style="padding:12px;">Status</th>
-            </tr>
-        </thead>
-        <tbody>
-            {market_row("NIFTY 50", nifty50_info, 0)}
-            {market_row("NIFTY Midcap 150", midcap_info, 1)}
-        </tbody>
-    </table>
-    """
+    market_html = (
+        market_card("NIFTY 50", nifty50_info)
+        + market_card("NIFTY Midcap 150", midcap_info)
+    )
 
     # -------------------------------------------------------------------------
-    # MOMENTUM RANKING TABLE
+    # RANKING CARDS
     # -------------------------------------------------------------------------
 
-    momentum_html = f"""
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
-           style="
-               width:100%;
-               border-collapse:collapse;
-               font-family:Arial,Helvetica,sans-serif;
-               font-size:13px;
-               color:#1e293b;
-               border:1px solid #e2e8f0;
-           ">
-        <thead>
-            <tr style="background:#1e293b;color:#ffffff;">
-                <th align="center" style="padding:12px;">Rank</th>
-                <th align="left" style="padding:12px;">Symbol</th>
-                <th align="left" style="padding:12px;">Close</th>
-                <th align="left" style="padding:12px;">3M %</th>
-                <th align="left" style="padding:12px;">6M %</th>
-                <th align="left" style="padding:12px;">12M %</th>
-                <th align="center" style="padding:12px;">Score</th>
-            </tr>
-        </thead>
-        <tbody>
-            {''.join(stock_rows)}
-        </tbody>
-    </table>
-    """
+    stock_cards = "".join(
+        stock_card(row)
+        for _, row in ranked.head(TOP_N).iterrows()
+    )
 
     # -------------------------------------------------------------------------
-    # ORIGINAL EMAIL DESIGN
+    # RESPONSIVE HTML EMAIL
     # -------------------------------------------------------------------------
 
     html = f"""
@@ -953,175 +1202,377 @@ def build_email(
     <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
         <title>NIFTY Midcap 150 Daily Momentum Report</title>
+
+        <style type="text/css">
+
+            body {{
+                margin:0 !important;
+                padding:0 !important;
+                width:100% !important;
+                background:{COLORS['page']};
+                font-family:Arial,Helvetica,sans-serif;
+                -webkit-text-size-adjust:100%;
+                -ms-text-size-adjust:100%;
+            }}
+
+            table {{
+                border-spacing:0;
+                mso-table-lspace:0pt;
+                mso-table-rspace:0pt;
+            }}
+
+            img {{
+                border:0;
+                outline:none;
+                text-decoration:none;
+            }}
+
+            .email-wrapper {{
+                width:100%;
+                background:{COLORS['page']};
+            }}
+
+            .email-container {{
+                width:100%;
+                max-width:900px;
+                margin:0 auto;
+                background:#FFFFFF;
+            }}
+
+            .email-content {{
+                padding:20px 24px;
+            }}
+
+            .section-title {{
+                margin:0 0 8px 0;
+                padding:0 0 9px 0;
+                border-bottom:2px solid {COLORS['border']};
+                color:#171717;
+                font-size:18px;
+                line-height:1.4;
+                font-weight:700;
+            }}
+
+            .section-subtitle {{
+                margin:0 0 13px 0;
+                color:#777777;
+                font-size:12px;
+                line-height:1.5;
+            }}
+
+            @media only screen and (max-width:600px) {{
+
+                .email-content {{
+                    padding:12px 9px !important;
+                }}
+
+                .header-content {{
+                    padding:19px 15px !important;
+                }}
+
+                .header-title {{
+                    font-size:21px !important;
+                }}
+
+                .section-title {{
+                    font-size:16px !important;
+                }}
+
+                .section-subtitle {{
+                    font-size:11px !important;
+                }}
+
+                .mobile-metric {{
+                    padding:8px 1px !important;
+                }}
+
+                .mobile-metric-label {{
+                    font-size:9px !important;
+                }}
+
+                .mobile-metric-value {{
+                    font-size:11px !important;
+                }}
+
+            }}
+
+        </style>
     </head>
 
-    <body style="
-        margin:0;
-        padding:20px 10px;
-        background:#f1f5f9;
-        font-family:Arial,Helvetica,sans-serif;
-        color:#1e293b;
-    ">
+    <body>
 
-        <div style="
-            max-width:1000px;
-            margin:0 auto;
-            padding:20px;
-            background:#ffffff;
-            border:1px solid #e2e8f0;
-            border-radius:7px;
-        ">
+        <table role="presentation" width="100%" cellpadding="0"
+               cellspacing="0" class="email-wrapper"
+               style="
+                   width:100%;
+                   background:{COLORS['page']};
+               ">
+            <tr>
+                <td align="center" style="padding:14px 5px;">
 
-            <!-- HEADER -->
+                    <table role="presentation" width="100%"
+                           cellpadding="0" cellspacing="0"
+                           class="email-container"
+                           style="
+                               width:100%;
+                               max-width:900px;
+                               background:#FFFFFF;
+                               border:1px solid {COLORS['border']};
+                           ">
 
-            <div style="
-                background:#1e293b;
-                color:#ffffff;
-                padding:22px 24px;
-                border-radius:6px;
-                margin-bottom:20px;
-            ">
+                        <!-- HEADER -->
 
-                <div style="
-                    font-size:23px;
-                    font-weight:700;
-                    letter-spacing:0.5px;
-                    margin-bottom:5px;
-                ">
-                    NIFTY MIDCAP 150
-                </div>
+                        <tr>
+                            <td class="header-content" style="
+                                background:{COLORS['header']};
+                                padding:25px 23px;
+                                color:#FFFFFF;
+                            ">
 
-                <div style="
-                    font-size:14px;
-                    color:#cbd5e1;
-                    letter-spacing:1px;
-                ">
-                    DAILY MOMENTUM REPORT
-                </div>
+                                <div class="header-title" style="
+                                    font-size:23px;
+                                    line-height:1.3;
+                                    font-weight:700;
+                                    letter-spacing:0.5px;
+                                    color:#FFFFFF;
+                                ">
+                                    NIFTY MIDCAP 150
+                                </div>
 
-            </div>
+                                <div style="
+                                    margin-top:5px;
+                                    font-size:14px;
+                                    line-height:1.5;
+                                    letter-spacing:0.7px;
+                                    color:#E1E6EC;
+                                ">
+                                    DAILY MOMENTUM REPORT
+                                </div>
 
-            <!-- REPORT INFORMATION -->
+                                <div style="
+                                    margin-top:13px;
+                                    font-size:12px;
+                                    line-height:1.8;
+                                    color:#E1E6EC;
+                                ">
+                                    <b>Signal Date:</b>
+                                    {signal_date_text}
+                                    <br>
 
-            <div style="
-                background:#f8fafc;
-                border:1px solid #e2e8f0;
-                border-radius:6px;
-                padding:14px 16px;
-                margin-bottom:18px;
-                font-size:13px;
-                line-height:1.8;
-            ">
+                                    <b>Data Status:</b>
+                                    {safe_text(data_status)}
+                                    <br>
 
-                <div>
-                    <b>Signal Date:</b>
-                    {signal_date.strftime('%d-%b-%Y')}
-                </div>
+                                    <b>Stocks Ranked:</b>
+                                    {len(ranked)} / {total_constituents}
+                                    <br>
 
-                <div>
-                    <b>Data Source:</b>
-                    NSE official Bhavcopy and NSE index archive
-                </div>
+                                    <b>Strategy:</b>
+                                    {safe_text(STRATEGY_LABEL)}
+                                </div>
 
-                <div>
-                    <b>Stocks Ranked:</b>
-                    {len(ranked)} / {total_constituents}
-                </div>
+                            </td>
+                        </tr>
 
-            </div>
+                        <!-- CONTENT -->
 
-            {warning_html}
+                        <tr>
+                            <td class="email-content" style="
+                                padding:20px 24px;
+                                background:#FFFFFF;
+                            ">
 
-            <!-- SECTION 1 -->
+                                {warning_html}
 
-            <h3 style="
-                color:#1e293b;
-                font-size:17px;
-                font-weight:700;
-                margin:26px 0 12px 0;
-                padding-bottom:8px;
-                border-bottom:2px solid #e2e8f0;
-            ">
-                1. Market Overview
-            </h3>
+                                <!-- SECTION 1 -->
 
-            {market_html}
+                                <h2 class="section-title">
+                                    1. MARKET OVERVIEW
+                                </h2>
 
-            <!-- SECTION 2 -->
+                                <p class="section-subtitle">
+                                    Latest available index performance and
+                                    moving average position.
+                                </p>
 
-            <h3 style="
-                color:#1e293b;
-                font-size:17px;
-                font-weight:700;
-                margin:28px 0 12px 0;
-                padding-bottom:8px;
-                border-bottom:2px solid #e2e8f0;
-            ">
-                2. Momentum Ranking - Top {TOP_N}
-            </h3>
+                                {market_html}
 
-            {momentum_html}
+                                <!-- SECTION 2 -->
 
-            <!-- MOMENTUM FORMULA -->
+                                <div style="height:15px;line-height:15px;">
+                                    &nbsp;
+                                </div>
 
-            <div style="
-                background:#f8fafc;
-                border:1px solid #e2e8f0;
-                border-radius:6px;
-                padding:15px 16px;
-                margin-top:24px;
-            ">
+                                <h2 class="section-title">
+                                    2. TOP 10 MOMENTUM RANKING
+                                </h2>
 
-                <div style="
-                    font-size:14px;
-                    font-weight:700;
-                    color:#1e293b;
-                    margin-bottom:8px;
-                ">
-                    Momentum Formula
-                </div>
+                                <p class="section-subtitle">
+                                    Ranked by weighted 3M, 6M and 12M momentum.
+                                </p>
 
-                <div style="
-                    font-size:13px;
-                    color:#334155;
-                    line-height:1.8;
-                ">
-                    Score = 50% × 3M + 30% × 6M + 20% × 12M
-                    <br>
-                    3M = 63 sessions |
-                    6M = 126 sessions |
-                    12M = 252 sessions
-                </div>
+                                {stock_cards}
 
-            </div>
+                                <!-- SECTION 3 -->
 
-            <!-- FOOTER -->
+                                <div style="height:13px;line-height:13px;">
+                                    &nbsp;
+                                </div>
 
-            <div style="
-                margin-top:24px;
-                padding-top:15px;
-                border-top:1px solid #e2e8f0;
-                font-size:11px;
-                line-height:1.7;
-                color:#64748b;
-            ">
+                                <h2 class="section-title">
+                                    3. STRATEGY FORMULA
+                                </h2>
 
-                <b>Data Notes</b>
-                <br>
-                Source: NSE official daily data archives.
-                Historical Bhavcopy prices are not automatically adjusted
-                for splits, bonuses or other corporate actions in this version.
-                Momentum values may therefore be distorted around such events.
+                                <table role="presentation" width="100%"
+                                       cellpadding="0" cellspacing="0"
+                                       style="
+                                           width:100%;
+                                           border-collapse:collapse;
+                                           background:{COLORS['panel']};
+                                           margin-top:12px;
+                                       ">
+                                    <tr>
+                                        <td style="
+                                            padding:15px 13px;
+                                            color:#333333;
+                                            font-size:12px;
+                                            line-height:1.9;
+                                        ">
+                                            <b>
+                                                Momentum Score =
+                                                (50% × 3M Return) +
+                                                (30% × 6M Return) +
+                                                (20% × 12M Return)
+                                            </b>
 
-                <br><br>
+                                            <br>
+                                            3M = 63 trading sessions
+                                            <br>
+                                            6M = 126 trading sessions
+                                            <br>
+                                            12M = 252 trading sessions
+                                        </td>
+                                    </tr>
+                                </table>
 
-                This is a momentum ranking report, not an automatic
-                BUY/SELL instruction.
+                                <!-- RANKING COLOUR LEGEND -->
 
-            </div>
+                                <table role="presentation" width="100%"
+                                       cellpadding="0" cellspacing="0"
+                                       style="
+                                           width:100%;
+                                           border-collapse:collapse;
+                                           margin-top:13px;
+                                       ">
+                                    <tr>
+                                        <td style="
+                                            padding:8px 5px;
+                                            background:{COLORS['top2_bg']};
+                                            color:{COLORS['top2_text']};
+                                            text-align:center;
+                                            font-size:10px;
+                                            font-weight:700;
+                                        ">
+                                            TOP 2
+                                        </td>
+                                        <td style="
+                                            padding:8px 5px;
+                                            background:{COLORS['top5_bg']};
+                                            color:{COLORS['top5_text']};
+                                            text-align:center;
+                                            font-size:10px;
+                                            font-weight:700;
+                                        ">
+                                            RANK 3-5
+                                        </td>
+                                        <td style="
+                                            padding:8px 5px;
+                                            background:{COLORS['top10_bg']};
+                                            color:{COLORS['top10_text']};
+                                            text-align:center;
+                                            font-size:10px;
+                                            font-weight:700;
+                                        ">
+                                            RANK 6-10
+                                        </td>
+                                    </tr>
+                                </table>
 
-        </div>
+                            </td>
+                        </tr>
+
+                        <!-- FOOTER -->
+
+                        <tr>
+                            <td style="
+                                padding:18px 24px 21px 24px;
+                                border-top:1px solid {COLORS['border']};
+                                background:#FFFFFF;
+                            ">
+
+                                <div style="
+                                    color:#333333;
+                                    font-size:13px;
+                                    font-weight:700;
+                                    margin-bottom:10px;
+                                ">
+                                    DATA SOURCES AND DISCLAIMER
+                                </div>
+
+                                <div style="
+                                    color:#777777;
+                                    font-size:11px;
+                                    line-height:1.8;
+                                ">
+                                    Constituent universe: NSE Indices current
+                                    NIFTY Midcap 150 constituent list.
+
+                                    <br>
+
+                                    Historical prices: NSE official daily
+                                    Bhavcopy and index archive.
+
+                                    <br>
+
+                                    Stocks successfully ranked:
+                                    {len(ranked)}.
+
+                                    <br><br>
+
+                                    NSE raw prices are not automatically
+                                    adjusted for splits, bonuses or other
+                                    corporate actions in this version.
+
+                                    <br><br>
+
+                                    This report is for informational and
+                                    research purposes only. It is not
+                                    personalized investment advice. Review
+                                    the data before making any investment
+                                    decision.
+                                </div>
+
+                                <div style="
+                                    margin-top:20px;
+                                    text-align:center;
+                                    color:#999999;
+                                    font-size:10px;
+                                    line-height:1.5;
+                                ">
+                                    Automated NIFTY Midcap 150 Daily
+                                    Momentum Report
+                                </div>
+
+                            </td>
+                        </tr>
+
+                    </table>
+
+                </td>
+            </tr>
+        </table>
 
     </body>
     </html>
@@ -1131,15 +1582,17 @@ def build_email(
     # PLAIN TEXT FALLBACK
     # -------------------------------------------------------------------------
 
+    # This is only for mail clients that cannot display HTML.
+    # Gmail and normal modern email clients will display the HTML report.
+
     plain = f"""
 NIFTY MIDCAP 150
 DAILY MOMENTUM REPORT
 
-Signal Date: {signal_date.strftime('%d-%b-%Y')}
-Data Source: NSE official Bhavcopy and NSE index archive
-
+Signal Date: {signal_date_text}
+Data Status: {data_status}
 Stocks Ranked: {len(ranked)} / {total_constituents}
-Missing/Stale/Insufficient: {missing_count}
+Strategy: {STRATEGY_LABEL}
 
 1. MARKET OVERVIEW
 
@@ -1150,38 +1603,46 @@ Missing/Stale/Insufficient: {missing_count}
         ("NIFTY Midcap 150", midcap_info)
     ]:
 
+        plain += f"\n{name}\n"
+
         if data is None:
-            plain += f"{name}: Insufficient data\n"
+
+            plain += "Insufficient data\n"
+
         else:
+
             plain += (
-                f"{name} | Close {money(data['close'])} | "
-                f"Daily {percentage(data['daily_change'])} | "
-                f"Vs 50 DMA {percentage(data['vs_50dma'])} | "
-                f"Vs 200 DMA {percentage(data['vs_200dma'])} | "
-                f"{data['status']}\n"
+                f"Close: {money(data['close'])}\n"
+                f"Daily Change: {percentage(data['daily_change'])}\n"
+                f"50 DMA Change: {percentage(data['vs_50dma'])}\n"
+                f"200 DMA Change: {percentage(data['vs_200dma'])}\n"
+                f"Market Position: {data['status']}\n"
             )
 
-    plain += f"\n2. MOMENTUM RANKING - TOP {TOP_N}\n\n"
+    plain += f"\n2. TOP {TOP_N} MOMENTUM RANKING\n"
 
     for _, row in ranked.head(TOP_N).iterrows():
 
         plain += (
-            f"{int(row['rank'])}. {row['symbol']} | "
-            f"Close {money(row['close'])} | "
-            f"3M {percentage(row['return_3m'])} | "
-            f"6M {percentage(row['return_6m'])} | "
-            f"12M {percentage(row['return_12m'])} | "
-            f"Score {row['score']:.2f}\n"
+            f"\n{int(row['rank'])}. {row['symbol']} - "
+            f"{money(row['close'])}\n"
+            f"3M: {percentage(row['return_3m'])}\n"
+            f"6M: {percentage(row['return_6m'])}\n"
+            f"12M: {percentage(row['return_12m'])}\n"
+            f"Score: {row['score']:.2f}\n"
+            f"Momentum: {momentum_status(row)}\n"
         )
 
     plain += (
-        "\nMOMENTUM FORMULA\n"
-        "Score = 50% x 3M + 30% x 6M + 20% x 12M\n"
-        "3M = 63 sessions | 6M = 126 sessions | 12M = 252 sessions\n"
-        "\n"
-        "Data Notes:\n"
-        "NSE raw prices are not adjusted for corporate actions in this version.\n"
-        "This is a momentum ranking report, not an automatic BUY/SELL instruction.\n"
+        "\n3. STRATEGY FORMULA\n"
+        "Momentum Score = 50% x 3M + 30% x 6M + 20% x 12M\n"
+        "3M = 63 trading sessions\n"
+        "6M = 126 trading sessions\n"
+        "12M = 252 trading sessions\n"
+        "\nDATA SOURCES AND DISCLAIMER\n"
+        "Source: NSE official daily Bhavcopy and index archive.\n"
+        "NSE raw prices are not automatically adjusted for corporate actions.\n"
+        "This report is for informational and research purposes only.\n"
     )
 
     return html, plain
@@ -1355,14 +1816,15 @@ def main():
 
         log.info(
             "%s | %s | Close %.2f | 3M %.2f%% | "
-            "6M %.2f%% | 12M %.2f%% | Score %.2f",
+            "6M %.2f%% | 12M %.2f%% | Score %.2f | %s",
             int(row["rank"]),
             row["symbol"],
             row["close"],
             row["return_3m"],
             row["return_6m"],
             row["return_12m"],
-            row["score"]
+            row["score"],
+            momentum_status(row)
         )
 
     log.info(
@@ -1370,7 +1832,7 @@ def main():
         (time.time() - start_time) / 60
     )
 
-    # No files or databases were created.
+    # No files or databases are created.
     # DataFrames are released when this process exits.
 
 

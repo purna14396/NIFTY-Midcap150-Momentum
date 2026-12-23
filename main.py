@@ -16,8 +16,8 @@
 #   20% * 12M (252 trading sessions)
 #
 # EMAIL:
-#   Original PDF-style layout
-#   Responsive for mobile and desktop
+#   Responsive HTML email
+#   Centered heading
 #   Top 2    : Light green
 #   Top 3-5  : Light yellow
 #   Top 6-10 : Light red
@@ -64,8 +64,6 @@ WEIGHT_12M = 0.20
 
 TOP_N = 10
 
-# Report header strategy label only.
-# This does not change the ranking calculation.
 STRATEGY_LABEL = "Top 2 Entry | Top 5 Exit"
 
 MINIMUM_RANKED_STOCKS = 100
@@ -106,6 +104,7 @@ COLORS = {
     "border": "#E2E5E9",
     "panel": "#F5F6F8",
 
+    # Ranking strip colours
     "top2_bg": "#DDF2E1",
     "top2_text": "#216B36",
 
@@ -115,9 +114,11 @@ COLORS = {
     "top10_bg": "#FCE4E4",
     "top10_text": "#B42318",
 
+    # Return colours
     "positive": "#216B36",
     "negative": "#A33D3D",
 
+    # Momentum badges
     "strong_bg": "#E2F3E5",
     "strong_text": "#216B36",
 
@@ -127,6 +128,7 @@ COLORS = {
     "weak_bg": "#FCE4E4",
     "weak_text": "#B42318",
 
+    # Data quality
     "warning_bg": "#FFF8E7",
     "warning_border": "#E9CF83",
     "warning_text": "#805B13",
@@ -449,9 +451,7 @@ def download_index_day(day):
                 dayfirst=True
             )
 
-            df["trade_date"] = parsed_dates
-
-            df["trade_date"] = df["trade_date"].fillna(
+            df["trade_date"] = parsed_dates.fillna(
                 pd.Timestamp(day)
             )
 
@@ -890,12 +890,24 @@ def market_card(name, data):
 
     rows = [
         ("Close", money(data["close"]), "#252525"),
-        ("Daily Change", percentage(data["daily_change"]),
-         COLORS["positive"] if data["daily_change"] >= 0 else COLORS["negative"]),
-        ("50 DMA Change", percentage(data["vs_50dma"]),
-         COLORS["positive"] if data["vs_50dma"] >= 0 else COLORS["negative"]),
-        ("200 DMA Change", percentage(data["vs_200dma"]),
-         COLORS["positive"] if data["vs_200dma"] >= 0 else COLORS["negative"]),
+        (
+            "Daily Change",
+            percentage(data["daily_change"]),
+            COLORS["positive"] if data["daily_change"] >= 0
+            else COLORS["negative"]
+        ),
+        (
+            "50 DMA Change",
+            percentage(data["vs_50dma"]),
+            COLORS["positive"] if data["vs_50dma"] >= 0
+            else COLORS["negative"]
+        ),
+        (
+            "200 DMA Change",
+            percentage(data["vs_200dma"]),
+            COLORS["positive"] if data["vs_200dma"] >= 0
+            else COLORS["negative"]
+        ),
     ]
 
     metric_rows = ""
@@ -981,48 +993,52 @@ def stock_card(row):
     symbol = safe_text(row["symbol"])
     price = money(row["close"])
 
+    # Eight separate cells:
+    # 3M | VALUE | 6M | VALUE | 12M | VALUE | SCORE | VALUE
+
     metrics = [
-        ("3M", row["return_3m"], False),
-        ("6M", row["return_6m"], False),
-        ("12M", row["return_12m"], False),
-        ("SCORE", row["score"], True)
+        ("3M", percentage(row["return_3m"]), row["return_3m"]),
+        ("6M", percentage(row["return_6m"]), row["return_6m"]),
+        ("12M", percentage(row["return_12m"]), row["return_12m"]),
+        ("SCORE", f"{row['score']:.2f}", None)
     ]
 
     metric_cells = ""
 
-    for label, value, is_score in metrics:
+    for label, value, numeric_value in metrics:
 
-        if is_score:
-            value_html = (
-                f"<span style='font-weight:700;color:#252525;'>"
-                f"{value:.2f}</span>"
-            )
+        if numeric_value is None:
+            value_color = "#252525"
+        elif numeric_value >= 0:
+            value_color = COLORS["positive"]
         else:
-            value_html = percentage_html(value)
+            value_color = COLORS["negative"]
 
         metric_cells += f"""
-        <td width="25%" align="center" valign="middle"
+        <td width="12.5%" align="center" valign="middle"
             style="
-                width:25%;
-                padding:10px 3px 12px 3px;
+                width:12.5%;
+                padding:10px 2px 12px 2px;
                 background:#FFFFFF;
-            ">
-            <div style="
-                color:#858585;
-                font-size:10px;
+                color:#777777;
+                font-size:11px;
                 line-height:1.4;
-                margin-bottom:4px;
-                letter-spacing:0.2px;
             ">
-                {label}
-            </div>
-            <div style="
+            {label}
+        </td>
+
+        <td width="12.5%" align="center" valign="middle"
+            style="
+                width:12.5%;
+                padding:10px 2px 12px 2px;
+                background:#FFFFFF;
+                color:{value_color};
                 font-size:12px;
                 line-height:1.4;
+                font-weight:700;
                 white-space:nowrap;
             ">
-                {value_html}
-            </div>
+            {value}
         </td>
         """
 
@@ -1035,28 +1051,32 @@ def stock_card(row):
                margin-bottom:11px;
            ">
 
-        <!-- STOCK TITLE STRIP -->
+        <!-- HEADER ROW: COLOURED STRIP ONLY -->
 
         <tr>
-            <td style="
+            <td colspan="8" style="
                 background:{background};
-                padding:10px 11px;
+                padding:0;
             ">
                 <table role="presentation" width="100%"
                        cellpadding="0" cellspacing="0"
                        style="width:100%;border-collapse:collapse;">
                     <tr>
                         <td valign="middle" style="
-                            font-size:12px;
-                            line-height:1.5;
+                            padding:13px 12px;
+                            font-size:14px;
+                            line-height:1.4;
                             color:{rank_text};
                             font-weight:700;
-                            padding-right:5px;
                         ">
                             {rank}&nbsp;&nbsp; {symbol} - {price}
                         </td>
+
                         <td align="right" valign="middle"
-                            width="1%" style="white-space:nowrap;">
+                            width="1%" style="
+                                padding:9px 11px;
+                                white-space:nowrap;
+                            ">
                             {badge_html(status)}
                         </td>
                     </tr>
@@ -1064,7 +1084,7 @@ def stock_card(row):
             </td>
         </tr>
 
-        <!-- METRICS -->
+        <!-- METRICS ROW: ALWAYS WHITE -->
 
         <tr>
             {metric_cells}
@@ -1091,60 +1111,12 @@ def build_email(
     signal_date_text = signal_date.strftime("%d %b %Y")
 
     # -------------------------------------------------------------------------
-    # DATA STATUS
+    # DATA QUALITY - SHORT VERSION
     # -------------------------------------------------------------------------
-
-    if signal_age <= 1:
-        data_status = "LATEST COMMON SESSION"
-    else:
-        data_status = (
-            f"DELAYED DATA - {signal_age} CALENDAR DAYS OLD"
-        )
-
-    # -------------------------------------------------------------------------
-    # WARNING PANEL
-    # -------------------------------------------------------------------------
-
-    warnings = []
-
-    if len(ranked) < total_constituents:
-
-        warnings.append(
-            f"{len(ranked)} of {total_constituents} constituents ranked. "
-            f"Missing, stale or insufficient history: {missing_count}."
-        )
-
-    if len(ranked) < MINIMUM_RANKED_STOCKS:
-
-        warnings.append(
-            "Low stock coverage. Review data before relying on this report."
-        )
-
-    if signal_age > 4:
-
-        warnings.append(
-            "The latest common market session is several calendar days old."
-        )
 
     warning_html = ""
 
-    if warnings:
-
-        warning_rows = "".join(
-            f"""
-            <tr>
-                <td style="
-                    padding:4px 0;
-                    color:{COLORS['warning_text']};
-                    font-size:12px;
-                    line-height:1.5;
-                ">
-                    {safe_text(warning)}
-                </td>
-            </tr>
-            """
-            for warning in warnings
-        )
+    if len(ranked) < total_constituents:
 
         warning_html = f"""
         <table role="presentation" width="100%" cellpadding="0"
@@ -1156,26 +1128,22 @@ def build_email(
                    border:1px solid {COLORS['warning_border']};
                ">
             <tr>
-                <td style="padding:10px 13px;">
-                    <div style="
-                        font-size:12px;
-                        font-weight:700;
-                        color:{COLORS['warning_text']};
-                        margin-bottom:5px;
-                    ">
-                        DATA QUALITY NOTICE
-                    </div>
-                    <table role="presentation" width="100%"
-                           cellpadding="0" cellspacing="0">
-                        {warning_rows}
-                    </table>
+                <td style="
+                    padding:10px 13px;
+                    color:{COLORS['warning_text']};
+                    font-size:12px;
+                    line-height:1.5;
+                ">
+                    <b>DATA QUALITY:</b>
+                    {len(ranked)} of {total_constituents}
+                    constituents ranked.
                 </td>
             </tr>
         </table>
         """
 
     # -------------------------------------------------------------------------
-    # MARKET CARDS
+    # MARKET CARDS - UNCHANGED
     # -------------------------------------------------------------------------
 
     market_html = (
@@ -1184,7 +1152,7 @@ def build_email(
     )
 
     # -------------------------------------------------------------------------
-    # RANKING CARDS
+    # TOP 10 RANKING CARDS
     # -------------------------------------------------------------------------
 
     stock_cards = "".join(
@@ -1193,7 +1161,7 @@ def build_email(
     )
 
     # -------------------------------------------------------------------------
-    # RESPONSIVE HTML EMAIL
+    # HTML EMAIL
     # -------------------------------------------------------------------------
 
     html = f"""
@@ -1223,12 +1191,6 @@ def build_email(
                 mso-table-rspace:0pt;
             }}
 
-            img {{
-                border:0;
-                outline:none;
-                text-decoration:none;
-            }}
-
             .email-wrapper {{
                 width:100%;
                 background:{COLORS['page']};
@@ -1243,6 +1205,37 @@ def build_email(
 
             .email-content {{
                 padding:20px 24px;
+            }}
+
+            .header-content {{
+                text-align:center;
+                padding:23px 20px;
+            }}
+
+            .header-title {{
+                font-size:25px;
+                line-height:1.3;
+                font-weight:700;
+                letter-spacing:0.8px;
+                text-align:center;
+                color:#FFFFFF;
+            }}
+
+            .header-subtitle {{
+                margin-top:5px;
+                font-size:14px;
+                line-height:1.5;
+                letter-spacing:0.8px;
+                text-align:center;
+                color:#E1E6EC;
+            }}
+
+            .header-meta {{
+                margin-top:12px;
+                font-size:12px;
+                line-height:1.6;
+                text-align:center;
+                color:#E1E6EC;
             }}
 
             .section-title {{
@@ -1269,11 +1262,15 @@ def build_email(
                 }}
 
                 .header-content {{
-                    padding:19px 15px !important;
+                    padding:19px 12px !important;
                 }}
 
                 .header-title {{
                     font-size:21px !important;
+                }}
+
+                .header-subtitle {{
+                    font-size:12px !important;
                 }}
 
                 .section-title {{
@@ -1281,18 +1278,6 @@ def build_email(
                 }}
 
                 .section-subtitle {{
-                    font-size:11px !important;
-                }}
-
-                .mobile-metric {{
-                    padding:8px 1px !important;
-                }}
-
-                .mobile-metric-label {{
-                    font-size:9px !important;
-                }}
-
-                .mobile-metric-value {{
                     font-size:11px !important;
                 }}
 
@@ -1327,48 +1312,43 @@ def build_email(
                         <tr>
                             <td class="header-content" style="
                                 background:{COLORS['header']};
-                                padding:25px 23px;
+                                padding:23px 20px;
+                                text-align:center;
                                 color:#FFFFFF;
                             ">
 
                                 <div class="header-title" style="
-                                    font-size:23px;
+                                    font-size:25px;
                                     line-height:1.3;
                                     font-weight:700;
-                                    letter-spacing:0.5px;
+                                    letter-spacing:0.8px;
+                                    text-align:center;
                                     color:#FFFFFF;
                                 ">
                                     NIFTY MIDCAP 150
                                 </div>
 
-                                <div style="
+                                <div class="header-subtitle" style="
                                     margin-top:5px;
                                     font-size:14px;
                                     line-height:1.5;
-                                    letter-spacing:0.7px;
+                                    letter-spacing:0.8px;
+                                    text-align:center;
                                     color:#E1E6EC;
                                 ">
                                     DAILY MOMENTUM REPORT
                                 </div>
 
-                                <div style="
-                                    margin-top:13px;
+                                <div class="header-meta" style="
+                                    margin-top:12px;
                                     font-size:12px;
-                                    line-height:1.8;
+                                    line-height:1.6;
+                                    text-align:center;
                                     color:#E1E6EC;
                                 ">
                                     <b>Signal Date:</b>
                                     {signal_date_text}
-                                    <br>
-
-                                    <b>Data Status:</b>
-                                    {safe_text(data_status)}
-                                    <br>
-
-                                    <b>Stocks Ranked:</b>
-                                    {len(ranked)} / {total_constituents}
-                                    <br>
-
+                                    &nbsp;&nbsp;|&nbsp;&nbsp;
                                     <b>Strategy:</b>
                                     {safe_text(STRATEGY_LABEL)}
                                 </div>
@@ -1386,7 +1366,7 @@ def build_email(
 
                                 {warning_html}
 
-                                <!-- SECTION 1 -->
+                                <!-- MARKET OVERVIEW -->
 
                                 <h2 class="section-title">
                                     1. MARKET OVERVIEW
@@ -1399,11 +1379,11 @@ def build_email(
 
                                 {market_html}
 
-                                <!-- SECTION 2 -->
-
                                 <div style="height:15px;line-height:15px;">
                                     &nbsp;
                                 </div>
+
+                                <!-- TOP 10 RANKING -->
 
                                 <h2 class="section-title">
                                     2. TOP 10 MOMENTUM RANKING
@@ -1415,11 +1395,11 @@ def build_email(
 
                                 {stock_cards}
 
-                                <!-- SECTION 3 -->
-
                                 <div style="height:13px;line-height:13px;">
                                     &nbsp;
                                 </div>
+
+                                <!-- STRATEGY FORMULA -->
 
                                 <h2 class="section-title">
                                     3. STRATEGY FORMULA
@@ -1457,7 +1437,7 @@ def build_email(
                                     </tr>
                                 </table>
 
-                                <!-- RANKING COLOUR LEGEND -->
+                                <!-- ACTION LEGEND -->
 
                                 <table role="presentation" width="100%"
                                        cellpadding="0" cellspacing="0"
@@ -1467,35 +1447,40 @@ def build_email(
                                            margin-top:13px;
                                        ">
                                     <tr>
-                                        <td style="
-                                            padding:8px 5px;
+                                        <td width="33.33%" style="
+                                            width:33.33%;
+                                            padding:9px 3px;
                                             background:{COLORS['top2_bg']};
                                             color:{COLORS['top2_text']};
                                             text-align:center;
                                             font-size:10px;
                                             font-weight:700;
                                         ">
-                                            TOP 2
+                                            TOP 2 - BUY
                                         </td>
-                                        <td style="
-                                            padding:8px 5px;
+
+                                        <td width="33.33%" style="
+                                            width:33.33%;
+                                            padding:9px 3px;
                                             background:{COLORS['top5_bg']};
                                             color:{COLORS['top5_text']};
                                             text-align:center;
                                             font-size:10px;
                                             font-weight:700;
                                         ">
-                                            RANK 3-5
+                                            RANK 3-5 - WATCH
                                         </td>
-                                        <td style="
-                                            padding:8px 5px;
+
+                                        <td width="33.33%" style="
+                                            width:33.33%;
+                                            padding:9px 3px;
                                             background:{COLORS['top10_bg']};
                                             color:{COLORS['top10_text']};
                                             text-align:center;
                                             font-size:10px;
                                             font-weight:700;
                                         ">
-                                            RANK 6-10
+                                            RANK 6-10 - SELL
                                         </td>
                                     </tr>
                                 </table>
@@ -1507,55 +1492,36 @@ def build_email(
 
                         <tr>
                             <td style="
-                                padding:18px 24px 21px 24px;
+                                padding:17px 24px 19px 24px;
                                 border-top:1px solid {COLORS['border']};
                                 background:#FFFFFF;
                             ">
 
                                 <div style="
                                     color:#333333;
-                                    font-size:13px;
+                                    font-size:12px;
                                     font-weight:700;
-                                    margin-bottom:10px;
+                                    margin-bottom:8px;
                                 ">
-                                    DATA SOURCES AND DISCLAIMER
+                                    DATA SOURCE
                                 </div>
 
                                 <div style="
                                     color:#777777;
                                     font-size:11px;
-                                    line-height:1.8;
+                                    line-height:1.7;
                                 ">
-                                    Constituent universe: NSE Indices current
-                                    NIFTY Midcap 150 constituent list.
+                                    Constituent universe: NSE Indices
+                                    current NIFTY Midcap 150 constituent list.
 
                                     <br>
 
                                     Historical prices: NSE official daily
                                     Bhavcopy and index archive.
-
-                                    <br>
-
-                                    Stocks successfully ranked:
-                                    {len(ranked)}.
-
-                                    <br><br>
-
-                                    NSE raw prices are not automatically
-                                    adjusted for splits, bonuses or other
-                                    corporate actions in this version.
-
-                                    <br><br>
-
-                                    This report is for informational and
-                                    research purposes only. It is not
-                                    personalized investment advice. Review
-                                    the data before making any investment
-                                    decision.
                                 </div>
 
                                 <div style="
-                                    margin-top:20px;
+                                    margin-top:17px;
                                     text-align:center;
                                     color:#999999;
                                     font-size:10px;
@@ -1582,21 +1548,23 @@ def build_email(
     # PLAIN TEXT FALLBACK
     # -------------------------------------------------------------------------
 
-    # This is only for mail clients that cannot display HTML.
-    # Gmail and normal modern email clients will display the HTML report.
-
     plain = f"""
 NIFTY MIDCAP 150
 DAILY MOMENTUM REPORT
 
 Signal Date: {signal_date_text}
-Data Status: {data_status}
-Stocks Ranked: {len(ranked)} / {total_constituents}
 Strategy: {STRATEGY_LABEL}
 
-1. MARKET OVERVIEW
-
 """
+
+    if len(ranked) < total_constituents:
+
+        plain += (
+            f"DATA QUALITY: {len(ranked)} of "
+            f"{total_constituents} constituents ranked.\n\n"
+        )
+
+    plain += "1. MARKET OVERVIEW\n\n"
 
     for name, data in [
         ("NIFTY 50", nifty50_info),
@@ -1619,7 +1587,7 @@ Strategy: {STRATEGY_LABEL}
                 f"Market Position: {data['status']}\n"
             )
 
-    plain += f"\n2. TOP {TOP_N} MOMENTUM RANKING\n"
+    plain += "\n2. TOP 10 MOMENTUM RANKING\n"
 
     for _, row in ranked.head(TOP_N).iterrows():
 
@@ -1639,10 +1607,8 @@ Strategy: {STRATEGY_LABEL}
         "3M = 63 trading sessions\n"
         "6M = 126 trading sessions\n"
         "12M = 252 trading sessions\n"
-        "\nDATA SOURCES AND DISCLAIMER\n"
-        "Source: NSE official daily Bhavcopy and index archive.\n"
-        "NSE raw prices are not automatically adjusted for corporate actions.\n"
-        "This report is for informational and research purposes only.\n"
+        "\nDATA SOURCE\n"
+        "NSE official daily Bhavcopy and index archive.\n"
     )
 
     return html, plain
@@ -1831,9 +1797,6 @@ def main():
         "Completed in %.1f minutes",
         (time.time() - start_time) / 60
     )
-
-    # No files or databases are created.
-    # DataFrames are released when this process exits.
 
 
 if __name__ == "__main__":

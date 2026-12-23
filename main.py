@@ -1,4 +1,5 @@
 
+
 # ==================================================================================================
 # NIFTY MIDCAP 150 - DAILY MOMENTUM REPORT
 #
@@ -63,9 +64,6 @@ INDEX_DOWNLOAD_PERIOD = "2y"
 
 BATCH_SIZE = 40
 MAX_RETRIES = 3
-INDEX_MAX_RETRIES = 3
-INDEX_RETRY_DELAY_SECONDS = 10
-MAX_FALLBACK_AGE_CALENDAR_DAYS = 5
 
 MINIMUM_RANKED_STOCKS = 100
 
@@ -90,39 +88,6 @@ HEADERS = {
         "AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
     ),
     "Accept": "text/csv,text/plain,*/*"
-}
-
-
-# Official NSE Capital Market holiday calendar.
-# Update these dates whenever NSE publishes a new annual holiday circular
-# or an additional trading-session circular.
-# Source: https://www.nseindia.in/resources/exchange-communication-holidays
-#
-# Special sessions are listed separately because they can occur on a
-# weekend or on a date otherwise designated as a trading holiday.
-NSE_TRADING_HOLIDAYS = {
-    2026: {
-        "2026-01-15", "2026-01-26",
-        "2026-03-03", "2026-03-26", "2026-03-31",
-        "2026-04-03", "2026-04-14",
-        "2026-05-01", "2026-05-28",
-        "2026-06-26", "2026-09-14",
-        "2026-10-02", "2026-10-20",
-        "2026-11-10", "2026-11-24",
-        "2026-12-25",
-    },
-    2027: {
-        "2027-01-26", "2027-03-10", "2027-03-22",
-        "2027-03-26", "2027-04-14", "2027-04-15",
-        "2027-04-19", "2027-05-17", "2027-06-16",
-        # October 29 is omitted here: NSE has scheduled a special
-        # Muhurat trading session on this date.
-    },
-}
-
-NSE_SPECIAL_TRADING_SESSIONS = {
-    2026: {"2026-11-08"},  # Diwali Muhurat Trading
-    2027: {"2027-10-29"},  # Diwali Muhurat Trading
 }
 
 
@@ -157,56 +122,16 @@ def clean_datetime_index(data):
     return data.sort_index()
 
 
-def get_expected_nse_session_date(cutoff):
-
-    """Return the latest expected NSE equity session on/before cutoff.
-
-    Weekends and official holidays are skipped. Official special sessions
-    are included, even when they fall on weekends or holiday dates.
-    The function fails closed if the relevant annual calendar is missing.
-    """
-
-    current_date = pd.Timestamp(cutoff).date()
-
-    for _ in range(15):
-
-        date_text = current_date.isoformat()
-        year = current_date.year
-
-        if year not in NSE_TRADING_HOLIDAYS or year not in NSE_SPECIAL_TRADING_SESSIONS:
-            raise RuntimeError(
-                f"NSE holiday calendar for {year} is not configured. "
-                "Update NSE_TRADING_HOLIDAYS and NSE_SPECIAL_TRADING_SESSIONS "
-                "from the official NSE calendar before running the report."
-            )
-
-        if date_text in NSE_SPECIAL_TRADING_SESSIONS[year]:
-            return pd.Timestamp(current_date).normalize()
-
-        is_weekday = current_date.weekday() < 5
-        is_holiday = date_text in NSE_TRADING_HOLIDAYS[year]
-
-        if is_weekday and not is_holiday:
-            return pd.Timestamp(current_date).normalize()
-
-        current_date -= pd.Timedelta(days=1)
-
-    raise RuntimeError(
-        "Could not identify the latest expected NSE trading session "
-        "within the calendar lookback window."
-    )
-
-
 def get_completed_market_cutoff():
 
     now = datetime.now(ZoneInfo(TIMEZONE))
 
     if now.time() < datetime_time(16, 0):
-        raw_cutoff = pd.Timestamp(now.date() - pd.Timedelta(days=1))
+        cutoff = now.date() - pd.Timedelta(days=1)
     else:
-        raw_cutoff = pd.Timestamp(now.date())
+        cutoff = now.date()
 
-    return get_expected_nse_session_date(raw_cutoff)
+    return pd.Timestamp(cutoff).normalize()
 
 
 # ==================================================================================================
@@ -408,9 +333,7 @@ def download_stock_data(tickers):
                     auto_adjust=True,
                     group_by="ticker",
                     progress=False,
-                    # Avoid yfinance's concurrent SQLite timezone-cache
-                    # access, which can produce "database is locked".
-                    threads=False,
+                    threads=True,
                     timeout=30
                 )
 
@@ -441,8 +364,6 @@ def download_stock_data(tickers):
 
         batch_data = clean_datetime_index(batch_data)
 
-        missing_tickers = []
-
         for ticker in batch:
 
             series = extract_close(
@@ -452,46 +373,6 @@ def download_stock_data(tickers):
 
             if series is not None and not series.empty:
                 stock_data[ticker] = series
-            else:
-                missing_tickers.append(ticker)
-
-        # Retry individual tickers that were absent from the batch response.
-        # This recovers isolated failures without discarding an entire batch.
-        for ticker in missing_tickers:
-
-            recovered = None
-
-            for attempt in range(1, MAX_RETRIES + 1):
-
-                try:
-                    single_data = yf.download(
-                        tickers=ticker,
-                        period=DOWNLOAD_PERIOD,
-                        interval="1d",
-                        auto_adjust=True,
-                        progress=False,
-                        threads=False,
-                        timeout=30
-                    )
-
-                    recovered = extract_close(single_data, ticker)
-
-                    if recovered is not None and not recovered.empty:
-                        stock_data[ticker] = recovered
-                        logger.info("Recovered missing ticker individually: %s", ticker)
-                        break
-
-                except Exception as error:
-                    logger.warning(
-                        "Individual retry %s/%s failed for %s: %s",
-                        attempt, MAX_RETRIES, ticker, error
-                    )
-
-                if attempt < MAX_RETRIES:
-                    time.sleep(3 * attempt)
-
-            if ticker not in stock_data:
-                logger.warning("Ticker remains unavailable after individual retries: %s", ticker)
 
         logger.info(
             "Successfully collected data for %s stocks so far.",
@@ -512,13 +393,11 @@ def download_stock_data(tickers):
 # 7. DOWNLOAD INDEX HISTORICAL DATA
 # ==================================================================================================
 
-def download_index_data(ticker, expected_date=None):
+def download_index_data(ticker):
 
     logger.info("Downloading index history: %s", ticker)
 
-    latest_close = None
-
-    for attempt in range(1, INDEX_MAX_RETRIES + 1):
+    for attempt in range(1, MAX_RETRIES + 1):
 
         try:
 
@@ -537,52 +416,37 @@ def download_index_data(ticker, expected_date=None):
 
             data = clean_datetime_index(data)
 
-            close = extract_close(data, ticker)
+            close = extract_close(
+                data,
+                ticker
+            )
 
             if close is None or close.empty:
                 raise RuntimeError("Unable to extract index closing prices.")
 
-            latest_close = close
-            latest_date = close.index.max()
-
             logger.info(
-                "Downloaded %s observations for %s; latest date: %s",
-                len(close), ticker, latest_date.strftime("%d-%b-%Y")
+                "Downloaded %s observations for %s",
+                len(close),
+                ticker
             )
 
-            if expected_date is None or latest_date >= expected_date:
-                return close
-
-            logger.warning(
-                "Index data for %s is delayed. Expected at least %s; received %s. "
-                "Retry %s/%s.",
-                ticker,
-                expected_date.strftime("%d-%b-%Y"),
-                latest_date.strftime("%d-%b-%Y"),
-                attempt,
-                INDEX_MAX_RETRIES
-            )
+            return close
 
         except Exception as error:
 
             logger.warning(
-                "Index download attempt %s/%s failed for %s: %s",
-                attempt, INDEX_MAX_RETRIES, ticker, error
+                "Index download attempt %s failed for %s: %s",
+                attempt,
+                ticker,
+                error
             )
 
-        if attempt < INDEX_MAX_RETRIES:
-            time.sleep(INDEX_RETRY_DELAY_SECONDS)
+            if attempt < MAX_RETRIES:
+                time.sleep(3 * attempt)
 
-    if latest_close is not None:
-        logger.error(
-            "Returning last available index history for diagnostics only; "
-            "latest date is %s and expected date is %s.",
-            latest_close.index.max().strftime("%d-%b-%Y"),
-            expected_date.strftime("%d-%b-%Y") if expected_date is not None else "not specified"
-        )
-        return latest_close
-
-    raise RuntimeError(f"Unable to download index data for {ticker}")
+    raise RuntimeError(
+        f"Unable to download index data for {ticker}"
+    )
 
 
 # ==================================================================================================
@@ -1199,8 +1063,7 @@ def build_plain_text_report(
     signal_date,
     market_data,
     ranking_df,
-    total_ranked,
-    data_status="On-time data"
+    total_ranked
 ):
 
     lines = []
@@ -1213,7 +1076,6 @@ def build_plain_text_report(
     lines.append(
         f"Signal Date: {signal_date.strftime('%d %b %Y')}"
     )
-    lines.append(f"Data Status: {data_status}")
 
     lines.append("")
     lines.append("Top 2 Entry | Top 5 Exit")
@@ -1320,8 +1182,7 @@ def build_html_report(
     signal_date,
     market_data,
     ranking_df,
-    total_ranked,
-    data_status="On-time data"
+    total_ranked
 ):
 
     market_html = build_market_overview_html(
@@ -1335,7 +1196,6 @@ def build_html_report(
     signal_date_text = signal_date.strftime(
         "%d %b %Y"
     )
-    data_status_text = escape(data_status)
 
     return f"""
     <!DOCTYPE html>
@@ -1449,14 +1309,6 @@ def build_html_report(
 
                                     Signal Date:
                                     <strong>{signal_date_text}</strong>
-
-                                </p>
-
-                                <p style="margin:6px 0 0 0;
-                                          font-size:12px;
-                                          color:#DCE3EB;">
-
-                                    Data Status: <strong>{data_status_text}</strong>
 
                                 </p>
 
@@ -1741,15 +1593,13 @@ def main():
     logger.info("Downloading NIFTY 50 data...")
 
     nifty50_close = download_index_data(
-        NIFTY_50_TICKER,
-        expected_date=cutoff
+        NIFTY_50_TICKER
     )
 
     logger.info("Downloading NIFTY Midcap 150 data...")
 
     midcap_close = download_index_data(
-        NIFTY_MIDCAP_TICKER,
-        expected_date=cutoff
+        NIFTY_MIDCAP_TICKER
     )
 
 
@@ -1774,46 +1624,10 @@ def main():
 
     signal_date = common_dates.max()
 
-    # Prefer the expected NSE session, but do not fail the daily report
-    # merely because Yahoo Finance has not published that session yet.
-    # Use the latest date shared by BOTH indices and label the report clearly.
-    data_lag_days = (cutoff - signal_date).days
-
-    if data_lag_days < 0:
-        raise RuntimeError(
-            "Common index date is later than the expected market cutoff. "
-            "Refusing to use future-dated data."
-        )
-
-    if data_lag_days > MAX_FALLBACK_AGE_CALENDAR_DAYS:
-        raise RuntimeError(
-            "Yahoo Finance index data is too stale for a safe fallback. "
-            f"Expected session: {cutoff.strftime('%d-%b-%Y')}; "
-            f"latest common date: {signal_date.strftime('%d-%b-%Y')}; "
-            f"lag: {data_lag_days} calendar days. "
-            "Report not sent because the available market data is older "
-            "than the configured fallback limit."
-        )
-
-    if signal_date == cutoff:
-        data_status = "On-time data"
-        logger.info(
-            "Both indices contain the expected NSE session: %s",
-            signal_date.strftime("%d-%b-%Y")
-        )
-    else:
-        data_status = (
-            f"Delayed data — latest common session; "
-            f"{data_lag_days} calendar day(s) behind expected session "
-            f"{cutoff.strftime('%d-%b-%Y')}"
-        )
-        logger.warning(
-            "Yahoo Finance data is delayed. Expected session: %s; "
-            "using latest common completed session: %s (%s calendar days behind).",
-            cutoff.strftime("%d-%b-%Y"),
-            signal_date.strftime("%d-%b-%Y"),
-            data_lag_days
-        )
+    logger.info(
+        "Signal date: %s",
+        signal_date.strftime("%d-%b-%Y")
+    )
 
 
     # STEP 5: MARKET OVERVIEW
@@ -1851,25 +1665,22 @@ def main():
 
     date_text = signal_date.strftime("%d-%b-%Y")
 
-    subject_status = " | DELAYED DATA" if signal_date < cutoff else ""
     subject = (
-        f"NIFTY Midcap 150 Daily Momentum Report | {date_text}{subject_status}"
+        f"NIFTY Midcap 150 Daily Momentum Report | {date_text}"
     )
 
     plain_text = build_plain_text_report(
         signal_date,
         market_data,
         ranking_df,
-        total_ranked,
-        data_status=data_status
+        total_ranked
     )
 
     html_content = build_html_report(
         signal_date,
         market_data,
         ranking_df,
-        total_ranked,
-        data_status=data_status
+        total_ranked
     )
 
 
